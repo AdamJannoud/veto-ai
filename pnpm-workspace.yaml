@@ -1,0 +1,17 @@
+packages:
+  - "g2-app"
+  - "backend"
+  - "dashboard"
+  - "benchmark"
+
+# Allow esbuild's postinstall (binary setup) to run; nothing else needs build scripts.
+onlyBuiltDependencies:
+  - esbuild
+
+# Flat npm-style node_modules: robust on OneDrive and with Node's ESM resolver,
+# which does not reliably traverse pnpm's deep junction/symlink tree.
+nodeLinker: hoisted
+
+# Skip the pre-script dependency re-verification (slow on constrained networks);
+# dependencies are installed explicitly before running scripts.
+verifyDepsBeforeRun: false

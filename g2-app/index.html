@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Veto AI</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        background: #0a0f0a;
+        color: #c8e6c9;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        display: flex;
+        justify-content: center;
+        padding: 24px;
+      }
+      #app {
+        width: 100%;
+        max-width: 640px;
+      }
+      .veto-emulator h1 {
+        font-size: 22px;
+        margin: 0 0 4px;
+        letter-spacing: 2px;
+        color: #8cf08c;
+      }
+      .veto-emulator .subtitle {
+        margin: 0 0 12px;
+        font-size: 12px;
+        color: #6a8f6a;
+      }
+      #veto-lens {
+        width: 100%;
+        max-width: 576px;
+        height: auto;
+        border: 2px solid #1f3a1f;
+        image-rendering: pixelated;
+        display: block;
+        background: #000;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .controls button {
+        background: #12241a;
+        color: #a5e6a5;
+        border: 1px solid #2c5a34;
+        border-radius: 6px;
+        padding: 8px 14px;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      .controls button:hover {
+        background: #1c3824;
+      }
+      .status {
+        font-size: 12px;
+        color: #6a8f6a;
+        margin-top: 12px;
+        font-family: monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/index.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "@veto-ai/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Veto AI backend — Node.js + TypeScript HTTP server (pairing auth, deterministic firewall, planner, STT, adapters, undo)"
+}

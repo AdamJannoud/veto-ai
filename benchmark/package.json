@@ -1,0 +1,7 @@
+{
+  "name": "@veto-ai/benchmark",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Veto AI 50-scenario security & latency benchmark (firewall precision/recall, display compliance, idempotency)"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "@veto-ai/dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Veto AI pairing dashboard — lightweight web UI (pairing code, OAuth links, model selector, webhook key, audit log)"
+}
