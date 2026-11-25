@@ -8,7 +8,6 @@ import {
   MAX_TEXT_CONTAINERS,
   UNDO_WINDOW_MS,
   confirmOptionsFor,
-  demoQueue,
   diffPages,
   generatePairingCode,
   initialState,
@@ -18,9 +17,59 @@ import {
   view,
   wrapLines,
 } from './core';
-import type { AppInput, AppState, ScreenId } from './core';
+import type { AppInput, AppState, QueueItem, ScreenId } from './core';
 
 const NOW = 1_700_000_000_000;
+
+// ---------------------------------------------------------------------------
+// Local fixtures (the backend owns the canonical demo scenarios in Step 2)
+// ---------------------------------------------------------------------------
+
+function demoItems(): QueueItem[] {
+  const now = Date.now();
+  return [
+    {
+      id: 'demo-safe-edit-001',
+      title: 'Edit Q4_Proposal.docx',
+      agentName: 'Workspace Copilot',
+      permission: 'writer',
+      risk: 'LOW',
+      externalWrite: false,
+      tags: [],
+      before: 'Revenue grew 12% YoY',
+      after: 'Revenue grew 18% YoY',
+      status: 'PENDING',
+      createdAt: now,
+    },
+    {
+      id: 'demo-ext-share-002',
+      title: 'Share Q4_Proposal.docx',
+      agentName: 'External Agent',
+      permission: 'editor',
+      recipientEmail: 'rami@client.com',
+      risk: 'HIGH',
+      externalWrite: true,
+      tags: ['EXT!'],
+      before: 'No access',
+      after: 'Editor access for rami@client.com',
+      status: 'PENDING',
+      createdAt: now,
+    },
+    {
+      id: 'demo-pii-003',
+      title: 'Paste client phone into doc',
+      agentName: 'Doc Assistant',
+      permission: 'writer',
+      risk: 'HIGH',
+      externalWrite: false,
+      tags: ['PII!'],
+      before: 'Contact: [redacted]',
+      after: 'Contact: +966 55 123 4567',
+      status: 'PENDING',
+      createdAt: now,
+    },
+  ];
+}
 
 // ---------------------------------------------------------------------------
 // State fixtures (reached through the public reducer only)
@@ -31,7 +80,7 @@ function paired(): AppState {
 }
 
 function withQueue(): AppState {
-  return step(paired(), { kind: 'QUEUE_REPLACE', items: demoQueue() }, NOW).nextState;
+  return step(paired(), { kind: 'QUEUE_REPLACE', items: demoItems() }, NOW).nextState;
 }
 
 function recording(): AppState {
@@ -205,12 +254,12 @@ describe('step() state transitions', () => {
 
 describe('confirmOptionsFor()', () => {
   it('offers VETO + VIEW_ONLY and defaults focus to VETO for external writes', () => {
-    const ext = demoQueue().find((q) => q.id === 'demo-ext-share-002')!;
+    const ext = demoItems().find((q) => q.id === 'demo-ext-share-002')!;
     expect(confirmOptionsFor(ext)).toEqual(['VETO', 'VIEW_ONLY']);
   });
 
   it('offers APPROVE + VETO for safe writes', () => {
-    const safe = demoQueue().find((q) => q.id === 'demo-safe-edit-001')!;
+    const safe = demoItems().find((q) => q.id === 'demo-safe-edit-001')!;
     expect(confirmOptionsFor(safe)).toEqual(['APPROVE', 'VETO']);
   });
 
@@ -271,7 +320,7 @@ describe('generatePairingCode()', () => {
 // ---------------------------------------------------------------------------
 
 describe('diffPages()', () => {
-  const twoItems = demoQueue().slice(0, 2);
+  const twoItems = demoItems().slice(0, 2);
   const queue = step(paired(), { kind: 'QUEUE_REPLACE', items: twoItems }, NOW).nextState;
 
   it('returns NONE for identical pages', () => {
@@ -313,10 +362,12 @@ describe('reducer is total', () => {
       { kind: 'SWIPE_DOWN' },
       { kind: 'DOUBLE_TAP' },
       { kind: 'PAIR_RESOLVED', token: 'x' },
+      { kind: 'PAIR_CODE', code: '123456' },
       { kind: 'UNDO_TIMEOUT' },
-      { kind: 'QUEUE_PUSH', item: demoQueue()[0] },
+      { kind: 'QUEUE_PUSH', item: demoItems()[0] },
       { kind: 'QUEUE_REPLACE', items: [] },
       { kind: 'MODE_SET', mode: 'LIVE' },
+      { kind: 'DEMO_START' },
     ];
     for (const screen of ALL_SCREENS) {
       const s = stateAt(screen);

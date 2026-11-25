@@ -220,10 +220,12 @@ export type AppInput =
   | { kind: 'SWIPE_DOWN' }
   | { kind: 'DOUBLE_TAP' }
   | { kind: 'PAIR_RESOLVED'; token: string }
+  | { kind: 'PAIR_CODE'; code: string }
   | { kind: 'UNDO_TIMEOUT' }
   | { kind: 'QUEUE_PUSH'; item: QueueItem }
   | { kind: 'QUEUE_REPLACE'; items: QueueItem[] }
-  | { kind: 'MODE_SET'; mode: AppMode };
+  | { kind: 'MODE_SET'; mode: AppMode }
+  | { kind: 'DEMO_START' };
 
 export type ConfirmOption = 'APPROVE' | 'VIEW_ONLY' | 'VETO';
 
@@ -806,6 +808,8 @@ export function step(state: AppState, input: AppInput, nowMs: number = Date.now(
         nextState: { ...state, queue: [...state.queue, input.item] },
         effects: [EFFECT.persist()],
       };
+    case 'PAIR_CODE':
+      return { nextState: { ...state, pairingCode: input.code }, effects: [EFFECT.persist()] };
     default:
       break;
   }
@@ -940,54 +944,4 @@ export function validatePage(page: Page): PageValidation {
   }
 
   return { valid: true };
-}
-
-// ---------------------------------------------------------------------------
-// Seeded demo scenarios (emulator Demo Sandbox; backend seeds these in Step 2)
-// ---------------------------------------------------------------------------
-
-export function demoQueue(): QueueItem[] {
-  const now = Date.now();
-  return [
-    {
-      id: 'demo-safe-edit-001',
-      title: 'Edit Q4_Proposal.docx',
-      agentName: 'Workspace Copilot',
-      permission: 'writer',
-      risk: 'LOW',
-      externalWrite: false,
-      tags: [],
-      before: 'Revenue grew 12% YoY',
-      after: 'Revenue grew 18% YoY',
-      status: 'PENDING',
-      createdAt: now,
-    },
-    {
-      id: 'demo-ext-share-002',
-      title: 'Share Q4_Proposal.docx',
-      agentName: 'External Agent',
-      permission: 'editor',
-      recipientEmail: 'rami@client.com',
-      risk: 'HIGH',
-      externalWrite: true,
-      tags: ['EXT!'],
-      before: 'No access',
-      after: 'Editor access for rami@client.com',
-      status: 'PENDING',
-      createdAt: now,
-    },
-    {
-      id: 'demo-pii-003',
-      title: 'Paste client phone into doc',
-      agentName: 'Doc Assistant',
-      permission: 'writer',
-      risk: 'HIGH',
-      externalWrite: false,
-      tags: ['PII!'],
-      before: 'Contact: [redacted]',
-      after: 'Contact: +966 55 123 4567',
-      status: 'PENDING',
-      createdAt: now,
-    },
-  ];
 }

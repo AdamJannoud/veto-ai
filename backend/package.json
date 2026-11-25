@@ -2,6 +2,16 @@
   "name": "@veto-ai/backend",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
-  "description": "Veto AI backend — Node.js + TypeScript HTTP server (pairing auth, deterministic firewall, planner, STT, adapters, undo)"
+  "description": "Veto AI backend — Node.js + TypeScript HTTP server (pairing auth, deterministic firewall, demo sandbox)",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node dist/server.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8"
+  }
 }

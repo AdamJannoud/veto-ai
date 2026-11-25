@@ -26,7 +26,6 @@ import type { EvenHubEvent } from '@evenrealities/even_hub_sdk';
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
-  demoQueue,
   diffPages,
 } from './core';
 import type { AppInput, Page } from './core';
@@ -220,7 +219,7 @@ class EmulatorBridge implements AppBridge {
     });
     host.querySelectorAll<HTMLButtonElement>('button[data-demo]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.onInput?.({ kind: 'QUEUE_REPLACE', items: demoQueue() });
+        this.onInput?.({ kind: 'DEMO_START' });
       });
     });
 
