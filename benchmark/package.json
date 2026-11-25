@@ -3,5 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Veto AI 50-scenario security & latency benchmark (firewall precision/recall, display compliance, idempotency)"
+  "description": "Veto AI 50-scenario security & latency benchmark (firewall precision/recall, display compliance, idempotency)",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "benchmark": "vitest bench",
+    "bench": "node dist/run.js"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0"
+  }
 }
