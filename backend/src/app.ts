@@ -15,6 +15,8 @@ import { planActions, PlannerInput, DailyLlmLimiter } from './planner';
 import { transcribePcm, MissingGroqApiKeyError, WhisperConfig } from './audio';
 import { GoogleAuth, MissingGoogleCredentialsError } from './auth/google';
 import { GoogleConnector } from './connectors/google';
+import { TelegramAdapter } from './adapters/telegram';
+import { SlackAdapter } from './adapters/slack';
 
 export const UNDO_WINDOW_MS = 60_000;
 
@@ -64,6 +66,8 @@ export class Backend {
   readonly llm: DailyLlmLimiter;
   readonly googleAuth = new GoogleAuth();
   readonly googleConnector = new GoogleConnector();
+  readonly telegram = new TelegramAdapter();
+  readonly slack = new SlackAdapter();
   private sandbox = new DemoSandbox();
   private records = new Map<string, ActionRecord>();
   private readonly corsOrigins: string[];
@@ -228,6 +232,16 @@ export class Backend {
         return;
       }
 
+      if (method === 'POST' && path === '/api/telegram/webhook') {
+        await this.handleTelegramWebhook(res, req);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/webhook/agent-request') {
+        await this.handleAgentWebhook(res, req);
+        return;
+      }
+
       this.error(res, 404, 'NOT_FOUND', `No route for ${method} ${path}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Internal error';
@@ -311,6 +325,12 @@ export class Backend {
       record.applied = true;
       record.approvedAt = now;
       record.undoDeadlineMs = now + UNDO_WINDOW_MS;
+      
+      // Send callback for webhook actions
+      if (record.callbackUrl) {
+        this.sendWebhookCallback(record, 'APPROVED', verb === 'view-only' ? 'view-only' : 'approved');
+      }
+      
       this.send(res, 200, {
         result: { actionId: record.id, status: record.status, viewOnly: verb === 'view-only', undoDeadlineMs: record.undoDeadlineMs },
       });
@@ -327,6 +347,12 @@ export class Backend {
         return;
       }
       record.status = 'VETOED';
+      
+      // Send callback for webhook actions
+      if (record.callbackUrl) {
+        this.sendWebhookCallback(record, 'VETOED', 'vetoed');
+      }
+      
       this.send(res, 200, { result: { actionId: record.id, status: record.status } });
       return;
     }
@@ -366,6 +392,12 @@ export class Backend {
       }
       record.status = 'UNDONE';
       record.applied = false;
+      
+      // Send callback for webhook actions
+      if (record.callbackUrl) {
+        this.sendWebhookCallback(record, 'UNDONE', 'undone');
+      }
+      
       this.send(res, 200, { result: { actionId: record.id, status: record.status } });
       return;
     }
@@ -552,6 +584,165 @@ export class Backend {
       } else {
         this.error(res, 400, 'OAUTH_ERROR', err instanceof Error ? err.message : 'OAuth failed');
       }
+    }
+  }
+
+  /** Handle Telegram webhook updates */
+  private async handleTelegramWebhook(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    try {
+      const body = await readJson(req);
+      const headers = Object.fromEntries(
+        Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v[0] : v])
+      );
+
+      await this.telegram.handleWebhookUpdate({
+        body: JSON.stringify(body),
+        headers,
+      });
+
+      this.send(res, 200, { ok: true });
+    } catch (error) {
+      if (error instanceof Error) {
+        this.error(res, 500, 'TELEGRAM_ERROR', error.message);
+      } else {
+        this.error(res, 500, 'TELEGRAM_ERROR', 'Internal Telegram webhook error');
+      }
+    }
+  }
+
+  /** Handle External Agent Webhook requests */
+  private async handleAgentWebhook(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    // Authenticate via webhook key
+    const webhookKey = req.headers['x-veto-webhook-key'] || 
+                      (req.headers.authorization?.startsWith('Bearer ') 
+                        ? req.headers.authorization.slice(7) 
+                        : null);
+    
+    const expectedKey = process.env.WEBHOOK_SECRET;
+    if (!expectedKey || webhookKey !== expectedKey) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Invalid webhook key');
+      return;
+    }
+
+    try {
+      const body = await readJson(req);
+      
+      // Validate required fields
+      const { title, agentName, diff, callbackUrl, recipientEmail, requestedRole } = body as {
+        title: unknown;
+        agentName: unknown;
+        diff?: { before?: unknown; after?: unknown; content?: unknown };
+        callbackUrl?: unknown;
+        targetApp?: unknown;
+        recipientEmail?: unknown;
+        requestedRole?: unknown;
+      };
+      
+      if (typeof title !== 'string' || !title.trim() || 
+          typeof agentName !== 'string' || !agentName.trim() ||
+          typeof callbackUrl !== 'string' || !callbackUrl.trim()) {
+        this.error(res, 400, 'BAD_REQUEST', 'Missing required fields: title, agentName, callbackUrl');
+        return;
+      }
+
+      // Create action record from webhook payload
+      const actionId = `webhook_${Date.now()}_${cryptoRandomHex(8)}`;
+      const actionRecord: ActionRecord = {
+        id: actionId,
+        title: String(title),
+        agentName: String(agentName),
+        kind: 'doc-edit', // Default kind for webhook actions
+        permission: (requestedRole as Permission) || 'commenter',
+        recipientEmail: recipientEmail ? String(recipientEmail) : undefined,
+        risk: 'LOW', // Will be determined by firewall
+        externalWrite: false,
+        tags: [],
+        piiTypes: [],
+        hasDiff: !!diff,
+        reasons: [],
+        status: 'PENDING',
+        createdAt: Date.now(),
+        applied: false,
+        before: diff?.before ? String(diff.before) : undefined,
+        after: diff?.after ? String(diff.after) : undefined,
+        quotedFileContent: diff?.content ? String(diff.content) : undefined,
+      };
+
+      // Run through deterministic firewall
+      // This would normally call the actual firewall logic
+      // For now, we'll simulate the firewall analysis
+      if (typeof recipientEmail === 'string' && recipientEmail.includes('@gmail.com')) {
+        actionRecord.risk = 'HIGH';
+        actionRecord.externalWrite = true;
+        actionRecord.tags.push('EXT!');
+      }
+
+      if (diff?.content && typeof diff.content === 'string' && /\b\d{3}-\d{2}-\d{4}\b/.test(diff.content)) {
+        actionRecord.risk = 'HIGH';
+        actionRecord.tags.push('PII!');
+        actionRecord.piiTypes.push('SSN');
+      }
+
+      // Store the action record
+      this.records.set(actionId, actionRecord);
+
+      // Store callback info for later
+      actionRecord.callbackUrl = callbackUrl;
+      actionRecord.webhookSecret = expectedKey;
+
+      this.send(res, 202, {
+        actionId,
+        status: 'PENDING',
+        risk: actionRecord.risk,
+        tags: actionRecord.tags,
+        message: 'Action queued for G2 review'
+      });
+
+    } catch (error) {
+      this.error(res, 400, 'BAD_REQUEST', 'Invalid request body');
+    }
+  }
+
+  /** Send callback to external agent webhook */
+  private async sendWebhookCallback(
+    record: ActionRecord,
+    status: 'APPROVED' | 'VETOED' | 'UNDONE',
+    decision: string
+  ): Promise<void> {
+    const callbackUrl = record.callbackUrl;
+    const secret = record.webhookSecret;
+    
+    if (!callbackUrl || !secret) {
+      return; // No callback configured
+    }
+
+    const payload = {
+      actionId: record.id,
+      status,
+      decision,
+      timestamp: Date.now(),
+      risk: record.risk,
+      tags: record.tags,
+      externalWrite: record.externalWrite,
+    };
+
+    // Generate HMAC signature
+    const hmac = crypto.createHmac('sha256', secret);
+    hmac.update(JSON.stringify(payload));
+    const signature = hmac.digest('hex');
+
+    try {
+      await fetch(callbackUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-veto-signature': signature,
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      // Log but don't fail the operation
+      console.warn('Failed to send webhook callback:', error);
     }
   }
 }

@@ -162,6 +162,15 @@ describe('view() display invariants', () => {
     }
   });
 
+
+  it('PAIRING screen includes Telegram instructions', () => {
+    const pairingPage = view(initialState(), NOW);
+    const pairingText = pairingPage.textObject.map(b => b.content).join(' ');
+    
+    expect(pairingText).toContain('Open dashboard on phone or');
+    expect(pairingText).toContain('Use /start');
+    expect(pairingText).toContain('in Telegram');
+  });
   it('renders [RULE-MODE] and [DEMO] tags in the QUEUE header', () => {
     const demo = view(paired(), NOW);
     expect(demo.textObject[0].content).toContain('[DEMO]');

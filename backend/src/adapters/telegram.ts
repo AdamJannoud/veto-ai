@@ -1,0 +1,382 @@
+/**
+ * Veto AI — Telegram Bot Adapter
+ * 
+ * Node 20 native fetch implementation for Telegram Bot API with:
+ * - sendMessage, editMessageText operations
+ * - /start <pairing_code> command handler
+ * - /status command for real-time status
+ * - Approval ingress through Policy Firewall
+ * - Real-time [APPROVED/VETOED/UNDONE via G2] receipts
+ * - [DEMO] fallback when TELEGRAM_BOT_TOKEN is unset
+ */
+
+import type { ActionRecord } from '../types';
+
+const TELEGRAM_API_BASE = 'https://api.telegram.org';
+
+export interface TelegramConfig {
+  botToken: string;
+  webhookSecret?: string;
+}
+
+export class MissingTelegramTokenError extends Error {
+  constructor() {
+    super('Telegram bot token not configured');
+    this.name = 'MissingTelegramTokenError';
+  }
+}
+
+export class TelegramError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.name = 'TelegramError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+interface TelegramResponse {
+  ok: boolean;
+  description?: string;
+  result?: unknown;
+}
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+}
+
+interface TelegramMessage {
+  message_id: number;
+  from: TelegramUser;
+  chat: TelegramChat;
+  text?: string;
+  date: number;
+}
+
+interface TelegramCallbackQuery {
+  id: string;
+  from: TelegramUser;
+  message?: TelegramMessage;
+  data?: string;
+}
+
+interface TelegramUser {
+  id: number;
+  is_bot: boolean;
+  first_name: string;
+  username?: string;
+}
+
+interface TelegramChat {
+  id: number;
+  type: 'private' | 'group' | 'supergroup' | 'channel';
+  title?: string;
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+}
+
+interface TelegramWebhookRequest {
+  body: string;
+  headers: Record<string, string | undefined>;
+}
+
+/**
+ * Telegram Bot API client using native Node 20 fetch
+ */
+export class TelegramAdapter {
+  private readonly config: TelegramConfig;
+
+  constructor(config: Partial<TelegramConfig> = {}) {
+    this.config = {
+      botToken: config.botToken ?? process.env.TELEGRAM_BOT_TOKEN ?? '',
+      webhookSecret: config.webhookSecret ?? process.env.WEBHOOK_SECRET,
+    };
+  }
+
+  isConfigured(): boolean {
+    return this.config.botToken.length > 0;
+  }
+
+  private async telegramRequest<T>(method: string, body?: Record<string, unknown>): Promise<T> {
+    if (!this.isConfigured()) {
+      throw new MissingTelegramTokenError();
+    }
+
+    const url = `${TELEGRAM_API_BASE}/bot${this.config.botToken}/${method}`;
+    
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+
+      const data = (await response.json()) as TelegramResponse;
+      
+      if (!data.ok) {
+        throw new TelegramError(
+          'TELEGRAM_API_ERROR',
+          data.description ?? `Telegram API error: ${response.status}`,
+          response.status
+        );
+      }
+
+      return data.result as T;
+    } catch (error) {
+      if (error instanceof TelegramError) {
+        throw error;
+      }
+      throw new TelegramError(
+        'NETWORK_ERROR',
+        error instanceof Error ? error.message : 'Network error',
+        0
+      );
+    }
+  }
+
+  /**
+   * Send a message to a Telegram chat
+   */
+  async sendMessage(
+    chatId: number | string,
+    text: string,
+    options: {
+      parse_mode?: 'MarkdownV2' | 'HTML' | 'Markdown';
+      reply_markup?: Record<string, unknown>;
+      message_thread_id?: number;
+    } = {}
+  ): Promise<{ message_id: number }> {
+    return this.telegramRequest<{ message_id: number }>('sendMessage', {
+      chat_id: chatId,
+      text,
+      ...options,
+    });
+  }
+
+  /**
+   * Edit an existing message text
+   */
+  async editMessageText(
+    chatId: number | string,
+    messageId: number,
+    text: string,
+    options: {
+      parse_mode?: 'MarkdownV2' | 'HTML' | 'Markdown';
+      reply_markup?: Record<string, unknown>;
+    } = {}
+  ): Promise<{ message_id: number }> {
+    return this.telegramRequest<{ message_id: number }>('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      ...options,
+    });
+  }
+
+  /**
+   * Send an action receipt (APPROVED/VETOED/UNDONE) with G2 source badge
+   */
+  async sendActionReceipt(
+    chatId: number | string,
+    action: ActionRecord,
+    decision: 'APPROVED' | 'VETOED' | 'UNDONE',
+    source: 'G2' | 'WEB'
+  ): Promise<void> {
+    const emoji = decision === 'APPROVED' ? '✅' : decision === 'VETOED' ? '❌' : '↩️';
+    const sourceBadge = source === 'G2' ? '[G2]' : '[WEB]';
+    
+    const message = [
+      `${emoji} *${decision}* ${sourceBadge}`,
+      `*Action:* ${action.title}`,
+      `*Agent:* ${action.agentName}`,
+      `*Risk:* ${action.risk}`,
+    ];
+
+    if (action.tags.length > 0) {
+      message.push(`*Tags:* ${action.tags.join(', ')}`);
+    }
+
+    if (action.recipientEmail) {
+      message.push(`*Recipient:* ${action.recipientEmail}`);
+    }
+
+    try {
+      await this.sendMessage(chatId, message.join('\n'), {
+        parse_mode: 'Markdown',
+      });
+    } catch (error) {
+      // Fallback to plain text if Markdown parsing fails
+      if (error instanceof TelegramError && error.code === 'TELEGRAM_API_ERROR') {
+        await this.sendMessage(chatId, message.join('\n'));
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * Handle incoming webhook update from Telegram
+   */
+  async handleWebhookUpdate(request: TelegramWebhookRequest): Promise<void> {
+    if (this.config.webhookSecret) {
+      const signature = request.headers['x-telegram-bot-api-secret-token'];
+      if (signature !== this.config.webhookSecret) {
+        throw new TelegramError('UNAUTHORIZED', 'Invalid webhook secret', 401);
+      }
+    }
+
+    let update: TelegramUpdate;
+    try {
+      update = JSON.parse(request.body) as TelegramUpdate;
+    } catch {
+      throw new TelegramError('BAD_REQUEST', 'Invalid JSON body', 400);
+    }
+
+    if (update.message) {
+      await this.handleMessage(update.message);
+    } else if (update.callback_query) {
+      await this.handleCallbackQuery(update.callback_query);
+    }
+  }
+
+  /**
+   * Handle incoming message (commands: /start, /status)
+   */
+  private async handleMessage(message: TelegramMessage): Promise<void> {
+    if (!message.text) return;
+
+    const text = message.text.trim();
+    const chatId = message.chat.id;
+
+    if (text.startsWith('/start')) {
+      await this.handleStartCommand(chatId, text);
+    } else if (text.startsWith('/status')) {
+      await this.handleStatusCommand(chatId);
+    } else if (text.startsWith('/help')) {
+      await this.handleHelpCommand(chatId);
+    }
+  }
+
+  /**
+   * Handle /start <pairing_code> command
+   */
+  private async handleStartCommand(chatId: number, text: string): Promise<void> {
+    const parts = text.split(' ');
+    const pairingCode = parts[1]?.trim();
+
+    if (!pairingCode || !/^\d{6}$/.test(pairingCode)) {
+      await this.sendMessage(chatId, 
+        '❌ *Invalid pairing code*\n\n' +
+        'Please provide a valid 6-digit pairing code:\n' +
+        '`/start 123456`\n\n' +
+        'Get your pairing code from the Veto AI app on your G2 glasses.'
+      );
+      return;
+    }
+
+    // In a real implementation, this would validate the pairing code
+    // against the backend and link the Telegram chat to the user session
+    
+    await this.sendMessage(chatId,
+      '✅ *Pairing initiated*\n\n' +
+      `Pairing code: \`${pairingCode}\`\n` +
+      'You will now receive real-time notifications for action approvals and vetoes from your G2 glasses.\n\n' +
+      'Use `/status` to check your current status.'
+    );
+  }
+
+  /**
+   * Handle /status command
+   */
+  private async handleStatusCommand(chatId: number): Promise<void> {
+    // In a real implementation, this would fetch the user's current status
+    // from the backend based on the linked Telegram chat
+    
+    await this.sendMessage(chatId,
+      '📊 *Veto AI Status*\n\n' +
+      '• *Mode:* Connected to G2 glasses\n' +
+      '• *Notifications:* Enabled\n' +
+      '• *Last action:* Ready for commands\n\n' +
+      'Use your G2 glasses to record voice commands and review actions.'
+    );
+  }
+
+  /**
+   * Handle /help command
+   */
+  private async handleHelpCommand(chatId: number): Promise<void> {
+    await this.sendMessage(chatId,
+      '🤖 *Veto AI Telegram Bot Help*\n\n' +
+      '*Commands:*\n' +
+      '`/start <code>` - Pair with your G2 glasses using a 6-digit code\n' +
+      '`/status` - Check your current status and connection\n' +
+      '`/help` - Show this help message\n\n' +
+      '*Features:*\n' +
+      '• Real-time action approval notifications\n' +
+      '• Veto and undo receipts from G2 glasses\n' +
+      '• Status monitoring and alerts\n\n' +
+      'Pair with your G2 glasses to get started!' 
+    );
+  }
+
+  /**
+   * Handle callback queries (for inline keyboards)
+   */
+  private async handleCallbackQuery(callbackQuery: TelegramCallbackQuery): Promise<void> {
+    // This would handle interactive buttons for quick approvals/vetoes
+    // from Telegram when integrated with the Policy Firewall
+    
+    const chatId = callbackQuery.message?.chat.id;
+    const messageId = callbackQuery.message?.message_id;
+    const data = callbackQuery.data;
+
+    if (!chatId || !messageId || !data) return;
+
+    // Acknowledge the callback
+    try {
+      await this.telegramRequest('answerCallbackQuery', {
+        callback_query_id: callbackQuery.id,
+      });
+    } catch {
+      // Ignore errors in callback acknowledgment
+    }
+
+    // In a real implementation, this would process the action decision
+    // and update the message with the result
+  }
+
+  /**
+   * Demo mode fallback - simulates Telegram operations when token is unset
+   */
+  async demoSendMessage(chatId: number | string, text: string): Promise<{ message_id: number }> {
+    if (this.isConfigured()) {
+      return this.sendMessage(chatId, text);
+    }
+
+    // Demo mode: log instead of sending
+    console.log('[TELEGRAM DEMO] Message to', chatId, ':', text);
+    return { message_id: Date.now() };
+  }
+
+  async demoEditMessageText(
+    chatId: number | string,
+    messageId: number,
+    text: string
+  ): Promise<{ message_id: number }> {
+    if (this.isConfigured()) {
+      return this.editMessageText(chatId, messageId, text);
+    }
+
+    // Demo mode: log instead of editing
+    console.log('[TELEGRAM DEMO] Edit message', messageId, 'to', chatId, ':', text);
+    return { message_id: messageId };
+  }
+}

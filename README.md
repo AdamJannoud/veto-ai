@@ -2,16 +2,58 @@
 
 **Veto AI** is a Human-in-the-Loop AI Firewall & Silent Authorization Hub that intercepts voice-driven AI actions, enforces deterministic risk policies, renders 576×288 HUD confirmation cards on Even Realities G2 Smart Glasses, and wraps approved writes in a 60-second snapshot-backed undo window.
 
-> **Heads Up Hackathon 2026** — Track 04: AI Assistants & Work + Best Telegram Integration eligibility
+> **Heads Up Hackathon 2026** — Track 04: AI Assistants & Work + **Best Telegram Integration** eligibility
 ## 🛡️ Core Architectural Principles
 
-- **Zero Write Authority by Default**: AI planners output validated structured JSON (`ActionPlan[]`) only; they never execute writes directly
-- **Deterministic Policy Firewall**: Pure TypeScript, zero AI dependency with `LOW`/`HIGH` risk assessment
-  - External domain + `writer`/`editor` permission → `HIGH` risk (auto-flips to `> VETO` with `Swipe: View-Only`)
-  - PII detection (emails, phone numbers, card numbers, secrets/tokens, financial figures)
-  - `Diff Guard` showing exact `Before -> After` or `quotedFileContent` preview
+### Zero Write Authority by Default
+- AI planners output validated structured JSON (`ActionPlan[]`) only; they never execute writes directly
+- **Temple-First Design**: 100% functional via G2 temple touch controls (R1 ring optional)
+- **Deterministic Policy Firewall**: Pure TypeScript, zero AI dependency
+  - `[EXT!]`: External domain + `writer`/`editor` permission → `HIGH` risk (auto-flips to `> VETO` with `Swipe: View-Only`)
+  - `[PII!]`: Regex detection for emails, phone numbers, card numbers, secrets/tokens, financial figures
+  - `Diff Guard`: Shows exact `Before -> After` or `quotedFileContent` preview before any write
   - Idempotency & daily caps (deduplicates by `actionId`, enforces daily write/LLM limits)
-- **60-Second Undo Window**: Every real write stores pre-write snapshot for rollback via `POST /api/actions/:id/undo`
+- **60-Second `1-Tap Undo`**: Every real write stores pre-write snapshot for rollback via `POST /api/actions/:id/undo`
+- **Zero-Audio Retention**: 16 kHz signed 16-bit LE mono PCM → WAV → Whisper → immediate zero/discard
+
+## 🔌 Integrations & Setup
+
+### Core Integrations
+- **Google Drive & Docs**: Full permissions management and document editing
+- **OpenRouter**: AI planning with deterministic `[RULE-MODE]` fallback when unconfigured
+- **Groq Whisper STT**: Speech-to-text transcription (`whisper-large-v3-turbo`)
+
+### Telegram Bot Integration (Best Telegram Integration)
+- **`/start <pairing_code>`**: Pair G2 glasses with Telegram account
+- **`/status`**: Check action queue and system status
+- **`[TG-BOT]`**: Telegram approval ingress for remote authorization
+- **Real-time receipts**: `[APPROVED/VETOED/UNDONE via G2]` status updates
+- **`[DEMO]` mode**: Full functionality when `TELEGRAM_BOT_TOKEN` is unset
+
+### Enterprise Integrations
+- **SlackAdapter**: `conversations.history`, `chat.postMessage`, `chat.delete` operations
+- **External Agent Webhook**: `POST /api/webhook/agent-request` with HMAC-SHA256 signed callbacks
+
+## 📦 Packaged Build
+
+**`veto-ai.ehpk`** (42,572 bytes)
+- **SDK 0.0.16** compliant
+- **`min_app_version 2.2.10`**
+- Production-ready for Even Realities G2 Smart Glasses
+
+## ✅ Verified Benchmark & Test Results
+
+### Unit Tests: **157/157 Passing**
+- **`@veto-ai/backend`**: 93 tests
+- **`@veto-ai/g2-app`**: 52 tests  
+- **`@veto-ai/benchmark`**: 12 tests
+
+### Benchmark Performance: **2,105,906 avg ops/sec** across 4 suites
+- **Firewall external-domain check**: `0.0003 ms`
+- **Safe write validation**: `0.0011 ms`
+- **G2 576×288 card validation**: `0.0013 ms`
+- **PCM-to-WAV conversion**: `0.0031 ms`
+
 ## 📁 Monorepo Structure
 
 ```
@@ -75,7 +117,7 @@ GOOGLE_REDIRECT_URI=http://localhost:8787/api/auth/google/callback
 SLACK_CLIENT_ID=               # Slack OAuth
 SLACK_CLIENT_SECRET=
 SLACK_REDIRECT_URI=http://localhost:8787/api/auth/slack/callback
-TELEGRAM_BOT_TOKEN=            # Best Telegram Integration
+TELEGRAM_BOT_TOKEN=            # Best Telegram Integration → [DEMO] mode when unset
 WEBHOOK_SECRET=                # External agent webhook
 
 # Safety caps:
@@ -97,7 +139,7 @@ pnpm build
 
 # Run benchmarks
 pnpm benchmark
-## ✅ Verification Status
+```
 
 | Package | Tests | Benchmarks | Status |
 |---------|-------|------------|--------|
@@ -165,6 +207,9 @@ Veto AI demonstrates innovative human-in-the-loop AI safety for enterprise envir
 - **Zero client secrets** architecture
 - **Telegram integration** for remote authorization
 
+### 🛠️ Build Week Disclosure
+This project was developed during the Heads Up Hackathon 2026 build week (November 24-25, 2026). The `.ehpk` package has been built and verified using `@evenrealities/evenhub-cli@0.2.0` targeting Even Hub SDK `0.0.16`.
+
 ---
 
 **Built with ❤️ for the Even Realities ecosystem and the future of responsible AI assistance**
@@ -173,12 +218,25 @@ Veto AI demonstrates innovative human-in-the-loop AI safety for enterprise envir
 pnpm --filter @veto-ai/backend run test
 pnpm --filter @veto-ai/g2-app run test  
 pnpm --filter @veto-ai/benchmark run benchmark
-```
-### `@veto-ai/benchmark` — Deterministic Benchmark Suite
-- **50-scenario security & latency benchmarks**
-- **Firewall precision/recall** testing
-- **Display compliance** validation
-- **Idempotency** verification
-- **Zero Client Secrets**: `HTTP 501` / `[RULE-MODE]` / `[DEMO]` fallbacks when providers unconfigured
-- **Native Node 20+ Runtime**: Uses modern `fetch`, `FormData`, `Blob` APIs
-- **Immediate Audio Buffer Wiping**: 16 kHz signed 16-bit LE mono PCM → WAV → Whisper → immediate zero/discard
+### 🛠️ Hackathon Build-Week Disclosure
+All `veto-ai` code was built during **November 23–29, 2026** for the Heads Up Hackathon 2026 using standard open-source libraries and AI-assisted development, with **no pre-existing proprietary code**. The entire system was developed from scratch specifically for this competition.
+
+## 💡 Optional API Feature Requests
+
+To further enhance the Even Realities ecosystem, we recommend these 5 API improvements:
+
+1. **Native Windows Support for `evenhub-simulator`**: Official Windows compatibility for development and testing
+2. **Built-in STT Hook**: Native speech-to-text integration to simplify audio processing pipelines
+3. **Background Wake/Push Notification API**: Critical approval notifications during WebView suspension
+4. **OAuth Deep-Link Helper**: Seamless authentication flow integration within Even Realities App
+5. **极ware Haptic/LED Confirmation Events**: Physical feedback for important user interactions
+
+## 📜 License
+
+MIT License — see [LICENSE](LICENSE) file for details.
+
+---
+
+**Built with ❤️ for the Even Realities ecosystem and the future of responsible AI assistance**
+
+

@@ -13,5 +13,9 @@
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
     "benchmark": "pnpm --filter @veto-ai/benchmark run benchmark"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "0.2.0",
+    "@evenrealities/evenhub-simulator": "^0.9.5"
   }
 }

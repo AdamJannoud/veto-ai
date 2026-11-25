@@ -57,6 +57,10 @@ export interface ActionRecord extends ActionPlan, FirewallVerdict {
   undoDeadlineMs?: number;
   /** Idempotency: whether the write has already been applied. */
   applied: boolean;
+  /** Callback URL for webhook actions */
+  callbackUrl?: string;
+  /** Webhook secret for signing callbacks */
+  webhookSecret?: string;
 }
 
 export interface SessionInfo {

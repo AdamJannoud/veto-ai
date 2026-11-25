@@ -443,8 +443,8 @@ function viewPairing(state: AppState): Page {
     { text: 'VETO AI', color: 4, name: 'title' },
     { text: 'Pair Device', color: 2, name: 'subtitle' },
     { text: `Code: ${code}`, color: 4, name: 'code', capture: true },
-    { text: 'Open the dashboard on your phone', color: 3, name: 'body1' },
-    { text: 'Enter this code to connect Google or Slack', color: 3, name: 'body2' },
+    { text: 'Open dashboard on phone or', color: 3, name: 'body1' },
+    { text: 'Use /start <code> in Telegram', color: 3, name: 'body2' },
     { text: 'Tap: Refresh | 2xTap: Exit', color: 1, name: 'hint' },
   ];
   return makePage('PAIRING', rows);
