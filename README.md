@@ -143,10 +143,10 @@ pnpm benchmark
 
 | Package | Tests | Benchmarks | Status |
 |---------|-------|------------|--------|
-| `@veto-ai/backend` | 61/61 | - | ✅ Passing |
-| `@veto-ai/g2-app` | 51/51 | - | ✅ Passing |
+| `@veto-ai/backend` | 93/93 | - | ✅ Passing |
+| `@veto-ai/g2-app` | 52/52 | - | ✅ Passing |
 | `@veto-ai/benchmark` | 12/12 | 9 offline | ✅ Passing |
-| **Total** | **124/124** | **9 benchmarks** | **✅ All passing** |
+| **Total** | **157/157** | **9 benchmarks** | **✅ All passing** |
 
 **Build/Typecheck**: 0 errors across all packages
 
@@ -210,17 +210,6 @@ Veto AI demonstrates innovative human-in-the-loop AI safety for enterprise envir
 ### 🛠️ Build Week Disclosure
 This project was developed during the Heads Up Hackathon 2026 build week (November 24-25, 2026). The `.ehpk` package has been built and verified using `@evenrealities/evenhub-cli@0.2.0` targeting Even Hub SDK `0.0.16`.
 
----
-
-**Built with ❤️ for the Even Realities ecosystem and the future of responsible AI assistance**
-
-# Individual package commands:
-pnpm --filter @veto-ai/backend run test
-pnpm --filter @veto-ai/g2-app run test  
-pnpm --filter @veto-ai/benchmark run benchmark
-### 🛠️ Hackathon Build-Week Disclosure
-All `veto-ai` code was built during **November 23–29, 2026** for the Heads Up Hackathon 2026 using standard open-source libraries and AI-assisted development, with **no pre-existing proprietary code**. The entire system was developed from scratch specifically for this competition.
-
 ## 💡 Optional API Feature Requests
 
 To further enhance the Even Realities ecosystem, we recommend these 5 API improvements:
@@ -229,7 +218,7 @@ To further enhance the Even Realities ecosystem, we recommend these 5 API improv
 2. **Built-in STT Hook**: Native speech-to-text integration to simplify audio processing pipelines
 3. **Background Wake/Push Notification API**: Critical approval notifications during WebView suspension
 4. **OAuth Deep-Link Helper**: Seamless authentication flow integration within Even Realities App
-5. **极ware Haptic/LED Confirmation Events**: Physical feedback for important user interactions
+5. **Hardware Haptic/LED Confirmation Events**: Physical feedback for important user interactions
 
 ## 📜 License
 
