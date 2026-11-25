@@ -11,6 +11,8 @@ import type { ActionRecord, Permission } from './types';
 import { PairingManager } from './auth/pairing';
 import { DailyWriteLimiter } from './firewall/limits';
 import { DemoSandbox, DEMO_USER_DOMAIN } from './demo/sandbox';
+import { planActions, PlannerInput, DailyLlmLimiter } from './planner';
+import { transcribePcm, MissingGroqApiKeyError, WhisperConfig } from './audio';
 
 export const UNDO_WINDOW_MS = 60_000;
 
@@ -18,6 +20,7 @@ export interface BackendConfig {
   userDomain: string;
   maxWritesPerDay: number;
   corsOrigins: string[];
+  maxLlmCallsPerDay?: number;
 }
 
 function defaultCorsOrigins(): string[] {
@@ -30,6 +33,7 @@ export function defaultConfig(): BackendConfig {
     userDomain: process.env.USER_DOMAIN ?? DEMO_USER_DOMAIN,
     maxWritesPerDay: Number(process.env.MAX_WRITES_PER_DAY ?? 20),
     corsOrigins: defaultCorsOrigins(),
+    maxLlmCallsPerDay: Number(process.env.MAX_LLM_CALLS_PER_DAY ?? 200),
   };
 }
 
@@ -55,15 +59,19 @@ export function toPublicAction(r: ActionRecord): Record<string, unknown> {
 export class Backend {
   readonly pairing = new PairingManager();
   readonly writes: DailyWriteLimiter;
+  readonly llm: DailyLlmLimiter;
   private sandbox = new DemoSandbox();
   private records = new Map<string, ActionRecord>();
   private readonly corsOrigins: string[];
   private readonly userDomain: string;
+  private readonly maxLlmCallsPerDay: number;
 
   constructor(config: BackendConfig = defaultConfig()) {
     this.corsOrigins = config.corsOrigins;
     this.userDomain = config.userDomain;
+    this.maxLlmCallsPerDay = config.maxLlmCallsPerDay ?? 200;
     this.writes = new DailyWriteLimiter(config.maxWritesPerDay);
+    this.llm = new DailyLlmLimiter(this.maxLlmCallsPerDay);
   }
 
   // -- CORS -----------------------------------------------------------------
@@ -117,6 +125,16 @@ export class Backend {
     try {
       if (method === 'GET' && path === '/health') {
         this.send(res, 200, { ok: true, service: 'veto-ai-backend', version: '0.1.0', time: Date.now() });
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/audio/transcribe') {
+        await this.handleAudioTranscribe(res, req);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/planner/plan') {
+        await this.handlePlannerPlan(res, req);
         return;
       }
 
@@ -282,6 +300,75 @@ export class Backend {
     }
 
     this.error(res, 400, 'BAD_REQUEST', `Unknown action verb ${verb}`);
+  }
+
+  /** Handle PCM audio transcription via Whisper. */
+  private async handleAudioTranscribe(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const token = this.token(req);
+    if (!token || !this.pairing.hasSession(token)) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
+      return;
+    }
+
+    try {
+      const body = await readJson(req);
+      const pcmBase64 = String(body.pcm ?? '');
+      
+      if (!pcmBase64) {
+        this.error(res, 400, 'BAD_REQUEST', 'Missing PCM data');
+        return;
+      }
+
+      const pcmBuffer = Buffer.from(pcmBase64, 'base64');
+      
+      const whisperConfig: WhisperConfig = {
+        apiKey: process.env.GROQ_API_KEY ?? '',
+        model: process.env.GROQ_STT_MODEL || process.env.WHISPER_MODEL || 'whisper-large-v3-turbo',
+        baseUrl: process.env.GROQ_BASE_URL ?? 'https://api.groq.com/openai/v1',
+      };
+
+      try {
+        const result = await transcribePcm(pcmBuffer, whisperConfig);
+        this.send(res, 200, { text: result.text, model: result.model });
+      } catch (err) {
+        if (err instanceof MissingGroqApiKeyError) {
+          this.error(res, 501, 'NOT_IMPLEMENTED', 'Audio transcription not configured');
+        } else {
+          this.error(res, 500, 'TRANSCRIPTION_FAILED', err instanceof Error ? err.message : 'Transcription failed');
+        }
+      }
+    } catch (err) {
+      this.error(res, 400, 'BAD_REQUEST', 'Invalid request body');
+    }
+  }
+
+  /** Handle OpenRouter planner requests. */
+  private async handlePlannerPlan(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const token = this.token(req);
+    if (!token || !this.pairing.hasSession(token)) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
+      return;
+    }
+
+    try {
+      const body = await readJson(req) as PlannerInput;
+      
+      const openRouterConfig = {
+        apiKey: process.env.OPENROUTER_API_KEY ?? '',
+        model: process.env.OPENROUTER_MODEL ?? 'openai/gpt-4o-mini',
+        baseUrl: process.env.OPENROUTER_BASE_URL ?? 'https://openrouter.ai/api/v1',
+        userDomain: this.userDomain,
+        maxLlmCallsPerDay: this.maxLlmCallsPerDay,
+      };
+
+      const result = await planActions(body, openRouterConfig, { 
+        limiter: this.llm,
+      });
+
+      this.send(res, 200, result);
+    } catch (err) {
+      this.error(res, 500, 'PLANNER_FAILED', err instanceof Error ? err.message : 'Planner failed');
+    }
   }
 
   /** Snapshot the sandbox state (for verification / audit). */

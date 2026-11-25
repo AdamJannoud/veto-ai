@@ -15,3 +15,6 @@ nodeLinker: hoisted
 # Skip the pre-script dependency re-verification (slow on constrained networks);
 # dependencies are installed explicitly before running scripts.
 verifyDepsBeforeRun: false
+
+allowBuilds:
+  esbuild: set this to true or false
