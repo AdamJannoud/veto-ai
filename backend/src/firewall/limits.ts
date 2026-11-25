@@ -46,6 +46,11 @@ export class DailyWriteLimiter {
     if (!current || now - current.dayStart >= DAY_MS) return 0;
     return current.count;
   }
+
+  /** Get the daily write limit */
+  getLimit(): number {
+    return this.limit;
+  }
 }
 
 /**

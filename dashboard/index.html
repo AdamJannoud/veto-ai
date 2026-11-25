@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Veto AI Dashboard</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      margin: 0;
+      padding: 20px;
+      background-color: #f5f5f5;
+    }
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      background: white;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    h1 {
+      color: #333;
+      margin-bottom: 20px;
+    }
+    .section {
+      margin-bottom: 30px;
+      padding: 20px;
+      border: 1px solid #e0e0e0;
+      border-radius: 6px;
+    }
+    .config-status {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .status-item {
+      padding: 10px 15px;
+      border-radius: 4px;
+      background: #f8f9fa;
+    }
+    .status-item.configured {
+      background: #d4edda;
+      color: #155724;
+    }
+    .status-item.not-configured {
+      background: #f8d7da;
+      color: #721c24;
+    }
+    .actions-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 15px;
+    }
+    .action-card {
+      padding: 15px;
+      border: 1px solid #e0e0e0;
+      border-radius: 6px;
+      background: white;
+    }
+    .action-card.high-risk {
+      border-left: 4px solid #dc3545;
+    }
+    .action-card.medium-risk {
+      border-left: 4px solid #ffc107;
+    }
+    .action-card.low-risk {
+      border-left: 4px solid #28a745;
+    }
+    .btn {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-right: 8px;
+    }
+    .btn-primary {
+      background: #007bff;
+      color: white;
+    }
+    .btn-danger {
+      background: #dc3545;
+      color: white;
+    }
+    .btn-secondary {
+      background: #6c757d;
+      color: white;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Veto AI Dashboard</h1>
+    
+    <div class="section">
+      <h2>Configuration Status</h2>
+      <div class="config-status" id="config-status">
+        <div class="status-item">Loading...</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Pending Actions</h2>
+      <div class="actions-grid" id="pending-actions">
+        <div>Loading...</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Audit Log</h2>
+      <div class="actions-grid" id="audit-log">
+        <div>Loading...</div>
+      </div>
+    </div>
+
+
+  <script>
+    const API_BASE = 'http://localhost:8787';
+    
+    async function fetchWithAuth(url, options = {}) {
+      // In a real implementation, this would use proper authentication
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+      return response.json();
+    }
+
+    async function loadConfig() {
+      try {
+        const config = await fetchWithAuth(`${API_BASE}/api/dashboard/config`);
+        const configEl = document.getElementById('config-status');
+        configEl.innerHTML = `
+          <div class="status-item ${config.googleConfigured ? 'configured' : 'not-configured'}">
+            Google: ${config.googleConfigured ? 'Configured' : 'Not Configured'}
+          </div>
+          <div class="status-item ${config.openRouterConfigured ? 'configured' : 'not-configured'}">
+            OpenRouter: ${config.openRouterConfigured ? 'Configured' : 'Not Configured'}
+          </div>
+          <div class="status-item ${config.groqConfigured ? 'configured' : 'not-configured'}">
+            Groq: ${config.groqConfigured ? 'Configured' : 'Not Configured'}
+          </div>
+          <div class="status-item">
+            Write Limit: ${config.maxWritesPerDay}/day
+          </div>
+        `;
+      } catch (error) {
+        console.error('Failed to load config:', error);
+      }
+    }
+
+    async function loadPendingActions() {
+      try {
+        const data = await fetchWithAuth(`${API_BASE}/api/dashboard/actions`);
+        const actionsEl = document.getElementById('pending-actions');
+        
+        if (data.actions.length === 0) {
+          actionsEl.innerHTML = '<div>No pending actions</div>';
+          return;
+        }
+
+        actionsEl.innerHTML = data.actions.map(action => `
+          <div class="action-card ${action.risk.toLowerCase()}-risk">
+            <h3>${action.title}</h3>
+            <p>Agent: ${action.agentName}</p>
+            <p>Risk: ${action.risk}</p>
+            ${action.tags.length > 0 ? `<p>Tags: ${action.tags.join(', ')}</p>` : ''}
+            ${action.recipientEmail ? `<p>Recipient: ${action.recipientEmail}</p>` : ''}
+            <div>
+              <button class="btn btn-primary" onclick="approveAction('${action.id}')">Approve</button>
+              <button class="btn btn-danger" onclick="vetoAction('${action.id}')">Veto</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (error) {
+        console.error('Failed to load actions:', error);
+      }
+    }
+
+    async function loadAuditLog() {
+      try {
+        const data = await fetchWithAuth(`${API_BASE}/api/dashboard/audit?limit=10`);
+        const auditEl = document.getElementById('audit-log');
+        
+        if (data.actions.length === 0) {
+          auditEl.innerHTML = '<div>No audit entries</div>';
+          return;
+        }
+
+        auditEl.innerHTML = data.actions.map(action => `
+          <div class="action-card">
+            <h3>${action.title}</h3>
+            <p>Status: ${action.status}</p>
+            <p>Agent: ${action.agentName}</p>
+            <p>Risk: ${action.risk}</p>
+            <p>Created: ${new Date(action.createdAt).toLocaleString()}</p>
+          </div>
+        `).join('');
+      } catch (error) {
+        console.error('Failed to load audit log:', error);
+      }
+    }
+
+    async function initGoogleAuth() {
+      try {
+        const statusEl = document.getElementById('google-auth-status');
+        statusEl.innerHTML = 'Initiating Google OAuth...';
+        
+        const response = await fetchWithAuth(`${API_BASE}/api/auth/google`);
+        
+        // Redirect to Google OAuth
+        window.location.href = response.authUrl;
+      } catch (error) {
+        const statusEl = document.getElementById('google-auth-status');
+        statusEl.innerHTML = `Error: ${error.message}`;
+        console.error('Google auth failed:', error);
+      }
+    }
+
+    async function approveAction(actionId) {
+      try {
+        await fetchWithAuth(`${API_BASE}/api/actions/${actionId}/approve`, {
+          method: 'POST'
+        });
+        loadPendingActions();
+        loadAuditLog();
+      } catch (error) {
+        console.error('Failed to approve action:', error);
+      }
+    }
+
+    async function vetoAction(actionId) {
+      try {
+        await fetchWithAuth(`${API_BASE}/api/actions/${actionId}/veto`, {
+          method: 'POST'
+        });
+        loadPendingActions();
+        loadAuditLog();
+      } catch (error) {
+        console.error('Failed to veto action:', error);
+      }
+    }
+
+    // Load initial data
+    loadConfig();
+    loadPendingActions();
+    loadAuditLog();
+  </script>
+</body>
+</html>
+
+    <div class="section">
+      <h2>Google OAuth</h2>
+      <button class="btn btn-primary" onclick="initGoogleAuth()">Connect Google Account</button>
+      <div id="google-auth-status"></div>
+    </div>
+  </div>

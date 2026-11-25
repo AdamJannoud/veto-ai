@@ -10,8 +10,7 @@
     "start": "node dist/server.js"
   },
   "dependencies": {
-    "formdata-node": "^6.0.3",
-    "node-fetch": "^3.3.2"
+    "formdata-node": "^6.0.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

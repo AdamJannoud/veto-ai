@@ -13,6 +13,8 @@ import { DailyWriteLimiter } from './firewall/limits';
 import { DemoSandbox, DEMO_USER_DOMAIN } from './demo/sandbox';
 import { planActions, PlannerInput, DailyLlmLimiter } from './planner';
 import { transcribePcm, MissingGroqApiKeyError, WhisperConfig } from './audio';
+import { GoogleAuth, MissingGoogleCredentialsError } from './auth/google';
+import { GoogleConnector } from './connectors/google';
 
 export const UNDO_WINDOW_MS = 60_000;
 
@@ -60,6 +62,8 @@ export class Backend {
   readonly pairing = new PairingManager();
   readonly writes: DailyWriteLimiter;
   readonly llm: DailyLlmLimiter;
+  readonly googleAuth = new GoogleAuth();
+  readonly googleConnector = new GoogleConnector();
   private sandbox = new DemoSandbox();
   private records = new Map<string, ActionRecord>();
   private readonly corsOrigins: string[];
@@ -198,6 +202,32 @@ export class Backend {
         return;
       }
 
+      // Dashboard endpoints
+      if (method === 'GET' && path === '/api/dashboard/actions') {
+        await this.handleDashboardActions(res, req);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/dashboard/audit') {
+        await this.handleDashboardAudit(res, req);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/dashboard/config') {
+        await this.handleDashboardConfig(res);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/auth/google') {
+        await this.handleGoogleAuthInit(res, req);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/auth/google/callback') {
+        await this.handleGoogleAuthCallback(res, req);
+        return;
+      }
+
       this.error(res, 404, 'NOT_FOUND', `No route for ${method} ${path}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Internal error';
@@ -249,9 +279,31 @@ export class Backend {
           ? { ...record, permission: 'reader' as Permission }
           : record;
 
-      const applied = this.sandbox.apply(effective);
+      let applied: boolean;
+      
+      // Use real Google connector if configured, otherwise fall back to demo sandbox
+      if (this.googleConnector.isConfigured() && (effective.kind === 'doc-edit' || effective.kind === 'doc-share')) {
+        try {
+          // For real Google operations, we need a Google token
+          // In a real implementation, this would come from the user's session
+          // For now, we'll use a placeholder and handle the error gracefully
+          const mockToken = {} as any; // Placeholder - real implementation would get from session
+          applied = await this.googleConnector.applyAction(mockToken, effective);
+        } catch (error) {
+          if (error instanceof MissingGoogleCredentialsError) {
+            // Fall back to demo sandbox if Google is not fully configured
+            applied = this.sandbox.apply(effective);
+          } else {
+            this.error(res, 422, 'GOOGLE_ERROR', 'Google API operation failed');
+            return;
+          }
+        }
+      } else {
+        applied = this.sandbox.apply(effective);
+      }
+      
       if (!applied) {
-        this.error(res, 422, 'UNPROCESSABLE', 'Write could not be applied to the sandbox target.');
+        this.error(res, 422, 'UNPROCESSABLE', 'Write could not be applied to the target.');
         return;
       }
 
@@ -288,7 +340,26 @@ export class Backend {
         this.error(res, 410, 'UNDO_EXPIRED', 'The 60-second undo window has expired.');
         return;
       }
-      const undone = this.sandbox.undo(record.id);
+      let undone: boolean;
+      
+      // Use real Google connector if configured, otherwise fall back to demo sandbox
+      if (this.googleConnector.isConfigured() && (record.kind === 'doc-edit' || record.kind === 'doc-share')) {
+        try {
+          const mockToken = {} as any; // Placeholder - real implementation would get from session
+          undone = await this.googleConnector.undoAction(mockToken, record.id);
+        } catch (error) {
+          if (error instanceof MissingGoogleCredentialsError) {
+            // Fall back to demo sandbox if Google is not fully configured
+            undone = this.sandbox.undo(record.id);
+          } else {
+            this.error(res, 422, 'GOOGLE_ERROR', 'Google undo operation failed');
+            return;
+          }
+        }
+      } else {
+        undone = this.sandbox.undo(record.id);
+      }
+      
       if (!undone) {
         this.error(res, 422, 'UNPROCESSABLE', 'No snapshot available to revert.');
         return;
@@ -378,6 +449,110 @@ export class Backend {
 
   record(actionId: string): ActionRecord | undefined {
     return this.records.get(actionId);
+  }
+
+  // -- Dashboard handlers -----------------------------------------------------
+
+  /** Get actions for dashboard display */
+  private async handleDashboardActions(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const token = this.token(req);
+    if (!token || !this.pairing.hasSession(token)) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
+      return;
+    }
+
+    const actions = [...this.records.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(toPublicAction);
+
+    this.send(res, 200, { actions });
+  }
+
+  /** Get audit log for dashboard */
+  private async handleDashboardAudit(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const token = this.token(req);
+    if (!token || !this.pairing.hasSession(token)) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
+      return;
+    }
+
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const limit = Math.min(Number(url.searchParams.get('limit') || 50), 100);
+    
+    const actions = [...this.records.values()]
+      .filter(a => a.status !== 'PENDING')
+      .sort((a, b) => (b.approvedAt || b.createdAt) - (a.approvedAt || a.createdAt))
+      .slice(0, limit)
+      .map(toPublicAction);
+
+    this.send(res, 200, { 
+      actions,
+      total: this.records.size,
+      pending: [...this.records.values()].filter(a => a.status === 'PENDING').length,
+    });
+  }
+
+  /** Get configuration status for dashboard */
+  private async handleDashboardConfig(res: http.ServerResponse): Promise<void> {
+    const config = {
+      googleConfigured: this.googleAuth.isConfigured(),
+      openRouterConfigured: !!process.env.OPENROUTER_API_KEY,
+      groqConfigured: !!process.env.GROQ_API_KEY,
+      maxWritesPerDay: this.writes.getLimit(),
+      maxLlmCallsPerDay: this.maxLlmCallsPerDay,
+      userDomain: this.userDomain,
+    };
+
+    this.send(res, 200, config);
+  }
+
+  /** Initiate Google OAuth flow */
+  private async handleGoogleAuthInit(res: http.ServerResponse, _req: http.IncomingMessage): Promise<void> {
+    try {
+      const state = cryptoRandomHex(16);
+      const authUrl = this.googleAuth.getAuthorizationUrl(state);
+      this.send(res, 200, { authUrl, state });
+    } catch (error) {
+      if (error instanceof MissingGoogleCredentialsError) {
+        this.error(res, 501, 'NOT_CONFIGURED', 'Google OAuth not configured');
+      } else {
+        this.error(res, 500, 'OAUTH_ERROR', 'Failed to initiate OAuth');
+      }
+    }
+  }
+
+  /** Handle Google OAuth callback */
+  private async handleGoogleAuthCallback(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const code = url.searchParams.get('code');
+    const error = url.searchParams.get('error');
+
+    if (error) {
+      this.error(res, 400, 'OAUTH_ERROR', `OAuth failed: ${error}`);
+      return;
+    }
+
+    if (!code) {
+      this.error(res, 400, 'MISSING_CODE', 'Missing authorization code');
+      return;
+    }
+
+    try {
+      const token = await this.googleAuth.exchangeCode(code);
+      const userInfo = await this.googleAuth.getUserInfo(token.access_token);
+      
+      this.send(res, 200, {
+        success: true,
+        user: userInfo,
+        token: token.access_token,
+      });
+    } catch (err) {
+      if (err instanceof MissingGoogleCredentialsError) {
+        this.error(res, 501, 'NOT_CONFIGURED', 'Google OAuth not configured');
+      } else {
+        this.error(res, 400, 'OAUTH_ERROR', err instanceof Error ? err.message : 'OAuth failed');
+      }
+    }
   }
 }
 

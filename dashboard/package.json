@@ -2,5 +2,17 @@
   "name": "@veto-ai/dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Veto AI pairing dashboard — lightweight web UI (pairing code, OAuth links, model selector, webhook key, audit log)"
+  "description": "Veto AI pairing dashboard — lightweight web UI (pairing code, OAuth links, model selector, webhook key, audit log)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "vue": "^3.4.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.0.0",
+    "vite": "^5.0.0"
+  }
 }
