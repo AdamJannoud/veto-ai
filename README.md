@@ -220,12 +220,6 @@ To further enhance the Even Realities ecosystem, we recommend these 5 API improv
 4. **OAuth Deep-Link Helper**: Seamless authentication flow integration within Even Realities App
 5. **Hardware Haptic/LED Confirmation Events**: Physical feedback for important user interactions
 
-## 📜 License
 
-MIT License — see [LICENSE](LICENSE) file for details.
-
----
-
-**Built with ❤️ for the Even Realities ecosystem and the future of responsible AI assistance**
 
 

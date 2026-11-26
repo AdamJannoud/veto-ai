@@ -91,6 +91,8 @@ interface TelegramWebhookRequest {
  */
 export class TelegramAdapter {
   private readonly config: TelegramConfig;
+  private pollingInterval: NodeJS.Timeout | null = null;
+  private lastUpdateId = 0;
 
   constructor(config: Partial<TelegramConfig> = {}) {
     this.config = {
@@ -364,6 +366,78 @@ export class TelegramAdapter {
     // Demo mode: log instead of sending
     console.log('[TELEGRAM DEMO] Message to', chatId, ':', text);
     return { message_id: Date.now() };
+  }
+
+  /**
+   * Start long-polling for Telegram updates
+   */
+  async startPolling(): Promise<void> {
+    if (!this.isConfigured()) {
+      console.log('[TELEGRAM] Not configured, skipping polling');
+      return;
+    }
+
+    if (this.pollingInterval) {
+      console.log('[TELEGRAM] Polling already started');
+      return;
+    }
+
+    console.log('[TELEGRAM] Starting polling mode');
+    
+    // First, delete any existing webhook
+    try {
+      await this.telegramRequest('deleteWebhook', { drop_pending_updates: true });
+      console.log('[TELEGRAM] Webhook deleted successfully');
+    } catch (error) {
+      console.warn('[TELEGRAM] Could not delete webhook:', error instanceof Error ? error.message : 'Unknown error');
+    }
+
+    // Start polling loop
+    this.pollingInterval = setInterval(async () => {
+      try {
+        const updates = await this.telegramRequest<TelegramUpdate[]>('getUpdates', {
+          offset: this.lastUpdateId + 1,
+          timeout: 20,
+          limit: 100
+        });
+
+        for (const update of updates) {
+          this.lastUpdateId = Math.max(this.lastUpdateId, update.update_id);
+          
+          // Process the update through the same handler as webhook
+          if (update.message) {
+            await this.handleMessage(update.message);
+          } else if (update.callback_query) {
+            await this.handleCallbackQuery(update.callback_query);
+          }
+        }
+      } catch (error) {
+        if (error instanceof TelegramError && error.status === 401) {
+          console.error('[TELEGRAM] Invalid token, stopping polling');
+          this.stopPolling();
+        } else {
+          console.warn('[TELEGRAM] Polling error:', error instanceof Error ? error.message : 'Unknown error');
+        }
+      }
+    }, 1000);
+  }
+
+  /**
+   * Stop long-polling for Telegram updates
+   */
+  stopPolling(): void {
+    if (this.pollingInterval) {
+      clearInterval(this.pollingInterval);
+      this.pollingInterval = null;
+      console.log('[TELEGRAM] Polling stopped');
+    }
+  }
+
+  /**
+   * Check if polling is active
+   */
+  isPolling(): boolean {
+    return this.pollingInterval !== null;
   }
 
   async demoEditMessageText(

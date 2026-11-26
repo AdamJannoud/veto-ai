@@ -1,16 +1,17 @@
 # Veto AI Even Hub Simulator Launcher
 # One-click launch for backend, g2-app, and simulator
 
-# Set proper PATH for Node.js and pnpm
-$env:PATH = "C:\Users\iT Store\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin;C:\Users\iT Store\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin;" + $env:PATH
+# Set proper PATH for Node.js and define pnpm variable
+$env:PATH = "C:\Users\iT Store\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin;" + $env:PATH
+$pnpm = "C:\Users\iT Store\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.cjs"
 
 # Backend server (port 8787)
 Write-Host "Starting Veto AI backend server..." -ForegroundColor Green
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PWD\backend'; pnpm run start" -WindowStyle Normal
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PWD\backend'; $pnpm run start" -WindowStyle Normal
 
 # G2 App dev server (Vite default port 5173)
 Write-Host "Starting Veto AI G2 app dev server..." -ForegroundColor Green
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PWD\g2-app'; pnpm run dev" -WindowStyle Normal
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PWD\g2-app'; $pnpm run dev" -WindowStyle Normal
 
 # Wait for servers to start, then launch simulator
 Write-Host "Waiting 5 seconds for servers to start..." -ForegroundColor Yellow
