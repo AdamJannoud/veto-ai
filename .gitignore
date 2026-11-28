@@ -21,6 +21,7 @@ secrets/
 
 # ===== Agent & tooling =====
 AGENTS.md
+demo_trigger.py
 
 # ===== Logs & OS noise =====
 *.log

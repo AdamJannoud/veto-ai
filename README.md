@@ -108,7 +108,6 @@ veto-ai/
 ├── backend/         # (@veto-ai/backend) HTTP server, deterministic firewall, Telegram & OAuth adapters
 ├── dashboard/       # (@veto-ai/dashboard) Vue 3 web dashboard for pairing & audit logs
 ├── benchmark/       # (@veto-ai/benchmark) Offline performance & invariant benchmark suite
-├── demo_trigger.py  # One-command script to trigger live high-risk & safe agent actions
 └── .env.example     # Environment variable template
 ```
 
@@ -119,7 +118,6 @@ veto-ai/
 ### Prerequisites
 * Node.js `20.17.0+`
 * pnpm `11.28.5+`
-* Python `3.10+` *(optional, for `demo_trigger.py`)*
 
 ### 1. Install & Configure
 ```bash
@@ -165,7 +163,7 @@ node backend/dist/server.js
 pnpm --filter @veto-ai/g2-app dev
 
 # Terminal 3: Trigger live external-agent actions (after pairing via Telegram /start <code>)
-python demo_trigger.py
+# Use external agent tools or webhook endpoints to trigger actions
 ```
 
 ---
