@@ -93,6 +93,7 @@ export class TelegramAdapter {
   private readonly config: TelegramConfig;
   private pollingInterval: NodeJS.Timeout | null = null;
   private lastUpdateId = 0;
+  private pairedChats = new Map<string, string>(); // chatId -> sessionToken
 
   constructor(config: Partial<TelegramConfig> = {}) {
     this.config = {
@@ -103,6 +104,11 @@ export class TelegramAdapter {
 
   isConfigured(): boolean {
     return this.config.botToken.length > 0;
+  }
+
+  /** Get all paired chats (chatId -> sessionToken mappings) */
+  getPairedChats(): Map<string, string> {
+    return this.pairedChats;
   }
 
   private async telegramRequest<T>(method: string, body?: Record<string, unknown>): Promise<T> {
@@ -284,31 +290,109 @@ export class TelegramAdapter {
       return;
     }
 
-    // In a real implementation, this would validate the pairing code
-    // against the backend and link the Telegram chat to the user session
-    
-    await this.sendMessage(chatId,
-      '✅ *Pairing initiated*\n\n' +
-      `Pairing code: \`${pairingCode}\`\n` +
-      'You will now receive real-time notifications for action approvals and vetoes from your G2 glasses.\n\n' +
-      'Use `/status` to check your current status.'
-    );
+    // Validate the pairing code against the backend using POST /api/pair/verify
+    try {
+      const backendUrl = process.env.BACKEND_URL || 'http://localhost:8787';
+      const verifyResponse = await fetch(`${backendUrl}/api/pair/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: pairingCode }),
+      });
+      
+      if (!verifyResponse.ok) {
+        if (verifyResponse.status === 429) {
+          await this.sendMessage(chatId,
+            '❌ *Rate limited*\n\n' +
+            'Too many failed pairing attempts. Please try again in one hour.'
+          );
+          return;
+        }
+        throw new Error(`Backend returned ${verifyResponse.status}`);
+      }
+      
+      const result = await verifyResponse.json() as { sessionToken: string };
+      
+      if (result.sessionToken) {
+        // Successfully paired - store the session token for this chat
+        this.pairedChats.set(chatId.toString(), result.sessionToken);
+        
+        await this.sendMessage(chatId,
+          '✅ *Pairing successful!*\n\n' +
+          `Pairing code: \`${pairingCode}\`\n` +
+          'You will now receive real-time notifications for action approvals and vetoes from your G2 glasses.\n\n' +
+          'Your G2 app should now transition to LIVE QUEUE mode.\n\n' +
+          'Use `/status` to check your current status.'
+        );
+      } else {
+        await this.sendMessage(chatId,
+          '❌ *Pairing failed*\n\n' +
+          `Pairing code \`${pairingCode}\` is not yet verified.\n` +
+          'Please verify the code on your G2 glasses first, then try again.'
+        );
+      }
+    } catch (error) {
+      await this.sendMessage(chatId,
+        '❌ *Backend connection failed*\n\n' +
+        'Cannot verify pairing code. Please ensure the Veto AI backend is running.\n' +
+        'Error: ' + (error instanceof Error ? error.message : 'Unknown error')
+      );
+    }
   }
 
   /**
    * Handle /status command
    */
   private async handleStatusCommand(chatId: number): Promise<void> {
-    // In a real implementation, this would fetch the user's current status
-    // from the backend based on the linked Telegram chat
+    const sessionToken = this.pairedChats.get(chatId.toString());
     
-    await this.sendMessage(chatId,
-      '📊 *Veto AI Status*\n\n' +
-      '• *Mode:* Connected to G2 glasses\n' +
-      '• *Notifications:* Enabled\n' +
-      '• *Last action:* Ready for commands\n\n' +
-      'Use your G2 glasses to record voice commands and review actions.'
-    );
+    if (!sessionToken) {
+      await this.sendMessage(chatId,
+        '📊 *Veto AI Status*\n\n' +
+        '❌ *Not paired*\n' +
+        'You are not currently paired with any G2 glasses.\n\n' +
+        'Use `/start <code>` with a 6-digit pairing code from your G2 glasses to get started.'
+      );
+      return;
+    }
+
+    // Check backend for current status
+    try {
+      const backendUrl = process.env.BACKEND_URL || 'http://localhost:8787';
+      const actionsResponse = await fetch(`${backendUrl}/api/actions?token=${sessionToken}`);
+      
+      if (actionsResponse.ok) {
+        const data = await actionsResponse.json() as { actions: Array<{ status: string }> };
+        const pendingCount = data.actions.filter(a => a.status === 'PENDING').length;
+        const approvedCount = data.actions.filter(a => a.status === 'APPROVED').length;
+        const vetoedCount = data.actions.filter(a => a.status === 'VETOED').length;
+        
+        await this.sendMessage(chatId,
+          '📊 *Veto AI Status*\n\n' +
+          '✅ *Paired and active*\n' +
+          `• *Pending actions:* ${pendingCount}\n` +
+          `• *Approved actions:* ${approvedCount}\n` +
+          `• *Vetoed actions:* ${vetoedCount}\n\n` +
+          'You will receive real-time notifications for all action decisions from your G2 glasses.'
+        );
+      } else {
+        await this.sendMessage(chatId,
+          '📊 *Veto AI Status*\n\n' +
+          '✅ *Paired*\n' +
+          '• *Backend status:* Connected\n' +
+          '• *Notifications:* Enabled\n\n' +
+          'You are paired and ready to receive action notifications.'
+        );
+      }
+    } catch (error) {
+      await this.sendMessage(chatId,
+        '📊 *Veto AI Status*\n\n' +
+        '⚠️ *Paired but backend unreachable*\n' +
+        'You are paired but the backend is currently unavailable.\n\n' +
+        'Error: ' + (error instanceof Error ? error.message : 'Connection failed')
+      );
+    }
   }
 
   /**
@@ -393,11 +477,14 @@ export class TelegramAdapter {
     }
 
     // Start polling loop
+    let inFlight = false;
     this.pollingInterval = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const updates = await this.telegramRequest<TelegramUpdate[]>('getUpdates', {
           offset: this.lastUpdateId + 1,
-          timeout: 20,
+          timeout: 0,
           limit: 100
         });
 
@@ -418,8 +505,10 @@ export class TelegramAdapter {
         } else {
           console.warn('[TELEGRAM] Polling error:', error instanceof Error ? error.message : 'Unknown error');
         }
+      } finally {
+        inFlight = false;
       }
-    }, 1000);
+    }, 1500);
   }
 
   /**

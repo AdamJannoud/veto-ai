@@ -10,7 +10,7 @@
  */
 
 import { initialState, step, UNDO_WINDOW_MS, view } from './core';
-import { api } from './api';
+import { api, ApiError } from './api';
 import type { AppBridge } from './bridge';
 import type { AppInput, AppState, Effect, Page } from './core';
 
@@ -52,6 +52,7 @@ export async function boot(bridge: AppBridge): Promise<void> {
 
   let undoTimer: ReturnType<typeof setTimeout> | null = null;
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
+  let queuePollTimer: ReturnType<typeof setInterval> | null = null;
 
   const clearUndoTimers = (): void => {
     if (undoTimer !== null) {
@@ -61,6 +62,13 @@ export async function boot(bridge: AppBridge): Promise<void> {
     if (countdownTimer !== null) {
       clearInterval(countdownTimer);
       countdownTimer = null;
+    }
+  };
+
+  const clearPollTimers = (): void => {
+    if (queuePollTimer !== null) {
+      clearInterval(queuePollTimer);
+      queuePollTimer = null;
     }
   };
 
@@ -101,6 +109,24 @@ export async function boot(bridge: AppBridge): Promise<void> {
       }
     } catch {
       /* backend offline; stay on the PAIRING screen */
+    }
+  };
+
+  // -- queue polling ---------------------------------------------------------
+
+  const pollQueue = async (): Promise<void> => {
+    if (!currentToken || state.screen !== 'QUEUE') return;
+    try {
+      const result = await api.getActions(currentToken);
+      await apply({ kind: 'QUEUE_REPLACE', items: result.actions });
+    } catch (err) {
+      // If we get a 401 error, the token is invalid - clear it and go back to pairing
+      if (err instanceof ApiError && err.status === 401) {
+        currentToken = null;
+        await apply({ kind: 'MODE_SET', mode: 'DEMO' });
+        await apply({ kind: 'PAIR_RESOLVED', token: '' });
+      }
+      // Other errors are silently ignored (backend may be offline)
     }
   };
 
@@ -184,6 +210,19 @@ export async function boot(bridge: AppBridge): Promise<void> {
       }
     } else {
       clearUndoTimers();
+    }
+
+    // Queue polling: poll every 2 seconds when on QUEUE screen with valid token
+    if (state.screen === 'QUEUE' && state.sessionToken) {
+      if (queuePollTimer === null) {
+        // Poll immediately and then every 2 seconds
+        void pollQueue();
+        queuePollTimer = setInterval(() => {
+          void pollQueue();
+        }, 2000);
+      }
+    } else {
+      clearPollTimers();
     }
   };
 

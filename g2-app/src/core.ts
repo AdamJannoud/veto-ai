@@ -652,6 +652,7 @@ function stepPairing(state: AppState, input: AppInput): StepResult {
           ...state,
           paired: true,
           sessionToken: input.token,
+          mode: 'LIVE',
           screen: 'QUEUE',
           focusIndex: 0,
         },

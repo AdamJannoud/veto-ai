@@ -61,7 +61,9 @@ export class GoogleAuth {
   /** Get OAuth authorization URL */
   getAuthorizationUrl(state: string, scopes: string[] = [
     'https://www.googleapis.com/auth/drive',
-    'https://www.googleapis.com/auth/documents'
+    'https://www.googleapis.com/auth/documents',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
   ]): string {
     if (!this.isConfigured()) {
       throw new MissingGoogleCredentialsError();

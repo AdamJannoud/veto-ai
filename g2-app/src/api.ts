@@ -25,6 +25,10 @@ export interface DemoStartResult {
   actions: QueueItem[];
 }
 
+export interface ActionsResult {
+  actions: QueueItem[];
+}
+
 export interface WriteResult {
   alreadyApplied?: boolean;
   result: {
@@ -108,6 +112,12 @@ export const api = {
       method: 'POST',
       headers: authHeaders(token),
       body: '{}',
+    });
+  },
+
+  getActions(token: string): Promise<ActionsResult> {
+    return request<ActionsResult>('/api/actions', {
+      headers: authHeaders(token),
     });
   },
 };

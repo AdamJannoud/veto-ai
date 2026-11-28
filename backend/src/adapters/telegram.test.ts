@@ -229,12 +229,28 @@ describe('TelegramAdapter', () => {
     it('should handle /start command with valid code', async () => {
       const adapter = new TelegramAdapter();
       const sendSpy = vi.spyOn(adapter, 'sendMessage').mockResolvedValue({ message_id: 123 });
+      
+      // Mock the fetch call to POST /api/pair/verify
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ sessionToken: 'test-session-token' }),
+      });
 
       await (adapter as any).handleStartCommand(456, '/start 123456');
 
       expect(sendSpy).toHaveBeenCalledWith(
         456,
-        expect.stringContaining('✅ *Pairing initiated*')
+        expect.stringContaining('✅ *Pairing successful!*')
+      );
+      
+      // Verify the POST request was made
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8787/api/pair/verify',
+        expect.objectContaining({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: '123456' }),
+        })
       );
     });
 

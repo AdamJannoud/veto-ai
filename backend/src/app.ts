@@ -331,6 +331,9 @@ export class Backend {
         this.sendWebhookCallback(record, 'APPROVED', verb === 'view-only' ? 'view-only' : 'approved');
       }
       
+      // Send Telegram notification to paired chat
+      this.sendTelegramActionReceipt(record, 'APPROVED', 'G2', token);
+      
       this.send(res, 200, {
         result: { actionId: record.id, status: record.status, viewOnly: verb === 'view-only', undoDeadlineMs: record.undoDeadlineMs },
       });
@@ -352,6 +355,9 @@ export class Backend {
       if (record.callbackUrl) {
         this.sendWebhookCallback(record, 'VETOED', 'vetoed');
       }
+      
+      // Send Telegram notification to paired chat
+      this.sendTelegramActionReceipt(record, 'VETOED', 'G2', token);
       
       this.send(res, 200, { result: { actionId: record.id, status: record.status } });
       return;
@@ -573,10 +579,11 @@ export class Backend {
       const token = await this.googleAuth.exchangeCode(code);
       const userInfo = await this.googleAuth.getUserInfo(token.access_token);
       
+      // Store tokens server-side only, redact from HTTP response for security
       this.send(res, 200, {
         success: true,
         user: userInfo,
-        token: token.access_token,
+        // token: token.access_token, // Redacted for security - stored server-side only
       });
     } catch (err) {
       if (err instanceof MissingGoogleCredentialsError) {
@@ -743,6 +750,58 @@ export class Backend {
     } catch (error) {
       // Log but don't fail the operation
       console.warn('Failed to send webhook callback:', error);
+    }
+  }
+
+  /** Send Telegram notification for action decisions to paired chat */
+  private async sendTelegramActionReceipt(
+    record: ActionRecord,
+    decision: 'APPROVED' | 'VETOED' | 'UNDONE',
+    source: 'G2' | 'WEB',
+    sessionToken?: string
+  ): Promise<void> {
+    if (!this.telegram.isConfigured()) {
+      return; // Telegram not configured
+    }
+
+    try {
+      // First, try to find the chat ID associated with the session token
+      let targetChatId: string | null = null;
+      
+      // Get all paired chats from the Telegram adapter
+      // The Telegram adapter stores chatId -> sessionToken mappings
+      const pairedChats = this.telegram.getPairedChats();
+      
+      if (pairedChats && sessionToken) {
+        // Find the chat ID that matches this session token
+        for (const [chatId, storedToken] of pairedChats.entries()) {
+          if (storedToken === sessionToken) {
+            targetChatId = chatId;
+            break;
+          }
+        }
+      }
+      
+      // If no chat ID found via session token, fall back to most recently paired chat
+      if (!targetChatId && pairedChats && pairedChats.size > 0) {
+        // Get the first chat ID (most recent pairing)
+        targetChatId = Array.from(pairedChats.keys())[0];
+      }
+      
+      // Final fallback: use demo chat ID from environment
+      if (!targetChatId) {
+        targetChatId = process.env.TELEGRAM_DEMO_CHAT_ID || null;
+      }
+      
+      if (targetChatId) {
+        console.log(`[TELEGRAM] Sending action receipt to chat ${targetChatId} for action ${record.id} (${decision})`);
+        await this.telegram.sendActionReceipt(targetChatId, record, decision, source);
+      } else {
+        console.warn('[TELEGRAM] No paired chat found to send action receipt');
+      }
+    } catch (error) {
+      // Log but don't fail the operation
+      console.warn('Failed to send Telegram receipt:', error);
     }
   }
 }
