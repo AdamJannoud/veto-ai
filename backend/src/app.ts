@@ -57,6 +57,9 @@ export function toPublicAction(r: ActionRecord): Record<string, unknown> {
     quotedFileContent: r.quotedFileContent,
     status: r.status,
     createdAt: r.createdAt,
+    expiresAt: r.expiresAt,
+    riskReason: r.riskReason,
+    lockdownActive: false, // This will be populated by the backend instance
   };
 }
 
@@ -73,6 +76,8 @@ export class Backend {
   private readonly corsOrigins: string[];
   private readonly userDomain: string;
   private readonly maxLlmCallsPerDay: number;
+  private lockdownActive = false;
+  private autoVetoTimer: NodeJS.Timeout | null = null;
 
   constructor(config: BackendConfig = defaultConfig()) {
     this.corsOrigins = config.corsOrigins;
@@ -80,6 +85,7 @@ export class Backend {
     this.maxLlmCallsPerDay = config.maxLlmCallsPerDay ?? 200;
     this.writes = new DailyWriteLimiter(config.maxWritesPerDay);
     this.llm = new DailyLlmLimiter(this.maxLlmCallsPerDay);
+    this.startAutoVetoTimer();
   }
 
   // -- CORS -----------------------------------------------------------------
@@ -196,7 +202,13 @@ export class Backend {
           this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
           return;
         }
-        this.send(res, 200, { actions: [...this.records.values()].map(toPublicAction) });
+        const actions = [...this.records.values()].map(toPublicAction);
+        // Add lockdown status to each action
+        const actionsWithLockdown = actions.map(action => ({
+          ...action,
+          lockdownActive: this.lockdownActive
+        }));
+        this.send(res, 200, { actions: actionsWithLockdown, lockdownActive: this.lockdownActive });
         return;
       }
 
@@ -239,6 +251,17 @@ export class Backend {
 
       if (method === 'POST' && path === '/api/webhook/agent-request') {
         await this.handleAgentWebhook(res, req);
+        return;
+      }
+
+      // Zero-Trust control endpoints
+      if (method === 'POST' && path === '/api/zero-trust/lockdown') {
+        await this.handleLockdownToggle(res, req);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/zero-trust/disconnect') {
+        await this.handleDisconnect(res, req);
         return;
       }
 
@@ -489,6 +512,93 @@ export class Backend {
     return this.records.get(actionId);
   }
 
+  // -- Zero-Trust Features ---------------------------------------------------
+
+  /** Toggle lockdown mode */
+  toggleLockdown(): boolean {
+    this.lockdownActive = !this.lockdownActive;
+    console.log(`[LOCKDOWN] ${this.lockdownActive ? 'ENABLED' : 'DISABLED'}`);
+    return this.lockdownActive;
+  }
+
+  /** Get current lockdown status */
+  getLockdownStatus(): boolean {
+    return this.lockdownActive;
+  }
+
+  /** Disconnect/revoke session token */
+  disconnectSession(sessionToken: string): boolean {
+    return this.pairing.revokeSession(sessionToken);
+  }
+
+  /** Start 2-second auto-veto timer */
+  private startAutoVetoTimer(): void {
+    if (this.autoVetoTimer) {
+      clearInterval(this.autoVetoTimer);
+    }
+
+    this.autoVetoTimer = setInterval(() => {
+      this.checkExpiredActions();
+    }, 2000);
+  }
+
+  /** Check for expired actions and auto-veto them */
+  private checkExpiredActions(): void {
+    const now = Date.now();
+    for (const [actionId, record] of this.records.entries()) {
+      if (record.status === 'PENDING' && record.expiresAt && now > record.expiresAt) {
+        console.log(`[AUTO-VETO] Action ${actionId} expired, auto-vetoing`);
+        record.status = 'VETOED';
+        
+        // Send callback for webhook actions
+        if (record.callbackUrl) {
+          this.sendWebhookCallback(record, 'VETOED', 'auto-vetoed');
+        }
+        
+        // Send Telegram notification
+        this.sendTelegramActionReceipt(record, 'VETOED', 'SYSTEM', undefined);
+      }
+    }
+  }
+
+  /** Generate concise 1-line risk reason */
+  private generateRiskReason(record: ActionRecord): string {
+    if (record.externalWrite && record.risk === 'HIGH') {
+      return `External ${record.recipientEmail?.split('@')[1] || 'domain'} + ${record.permission} access`;
+    }
+    if (record.tags.includes('PII!')) {
+      return `PII detected: ${record.piiTypes.join(', ')}`;
+    }
+    if (record.tags.includes('EXT!')) {
+      return `External domain + ${record.permission} access`;
+    }
+    return `Agent action request`;
+  }
+
+  /** Handle lockdown toggle */
+  private async handleLockdownToggle(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const token = this.token(req);
+    if (!token || !this.pairing.hasSession(token)) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
+      return;
+    }
+
+    const newStatus = this.toggleLockdown();
+    this.send(res, 200, { lockdownActive: newStatus });
+  }
+
+  /** Handle session disconnect */
+  private async handleDisconnect(res: http.ServerResponse, req: http.IncomingMessage): Promise<void> {
+    const token = this.token(req);
+    if (!token || !this.pairing.hasSession(token)) {
+      this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
+      return;
+    }
+
+    const success = this.disconnectSession(token);
+    this.send(res, 200, { disconnected: success });
+  }
+
   // -- Dashboard handlers -----------------------------------------------------
 
   /** Get actions for dashboard display */
@@ -652,6 +762,43 @@ export class Backend {
         return;
       }
 
+      // Check lockdown status first
+      if (this.lockdownActive) {
+        this.send(res, 403, {
+          actionId: `blocked_${Date.now()}`,
+          status: 'BLOCKED',
+          risk: 'HIGH',
+          message: 'Action blocked due to lockdown mode',
+          lockdownActive: true
+        });
+        
+        // Send Telegram notification for blocked action
+        const blockedRecord: ActionRecord = {
+          id: `blocked_${Date.now()}`,
+          title: String(title),
+          agentName: String(agentName),
+          kind: 'doc-edit',
+          permission: (requestedRole as Permission) || 'commenter',
+          recipientEmail: recipientEmail ? String(recipientEmail) : undefined,
+          risk: 'HIGH',
+          externalWrite: false,
+          tags: ['LOCKDOWN!'],
+          piiTypes: [],
+          hasDiff: !!diff,
+          reasons: ['Blocked by lockdown mode'],
+          status: 'BLOCKED',
+          createdAt: Date.now(),
+          applied: false,
+          before: diff?.before ? String(diff.before) : undefined,
+          after: diff?.after ? String(diff.after) : undefined,
+          quotedFileContent: diff?.content ? String(diff.content) : undefined,
+          riskReason: 'Blocked by lockdown mode'
+        };
+        
+        this.sendTelegramActionReceipt(blockedRecord, 'BLOCKED', 'SYSTEM', undefined);
+        return;
+      }
+
       // Create action record from webhook payload
       const actionId = `webhook_${Date.now()}_${cryptoRandomHex(8)}`;
       const actionRecord: ActionRecord = {
@@ -688,6 +835,14 @@ export class Backend {
         actionRecord.risk = 'HIGH';
         actionRecord.tags.push('PII!');
         actionRecord.piiTypes.push('SSN');
+      }
+
+      // Generate risk reason
+      actionRecord.riskReason = this.generateRiskReason(actionRecord);
+
+      // Set expiration for HIGH risk actions
+      if (actionRecord.risk === 'HIGH' || actionRecord.tags.includes('EXT!')) {
+        actionRecord.expiresAt = Date.now() + 30000; // 30 seconds
       }
 
       // Store the action record
@@ -756,8 +911,8 @@ export class Backend {
   /** Send Telegram notification for action decisions to paired chat */
   private async sendTelegramActionReceipt(
     record: ActionRecord,
-    decision: 'APPROVED' | 'VETOED' | 'UNDONE',
-    source: 'G2' | 'WEB',
+    decision: 'APPROVED' | 'VETOED' | 'UNDONE' | 'BLOCKED',
+    source: 'G2' | 'WEB' | 'SYSTEM',
     sessionToken?: string
   ): Promise<void> {
     if (!this.telegram.isConfigured()) {

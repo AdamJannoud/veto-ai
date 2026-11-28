@@ -8,7 +8,7 @@
 
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 export type Permission = 'reader' | 'commenter' | 'writer' | 'editor' | 'owner';
-export type ActionStatus = 'PENDING' | 'APPROVED' | 'VETOED' | 'UNDONE';
+export type ActionStatus = 'PENDING' | 'APPROVED' | 'VETOED' | 'UNDONE' | 'BLOCKED';
 
 /** What kind of real write the action represents (demo sandbox + Step 4 adapters). */
 export type ActionKind = 'doc-edit' | 'doc-share' | 'slack-post';
@@ -55,12 +55,16 @@ export interface ActionRecord extends ActionPlan, FirewallVerdict {
   approvedAt?: number;
   /** Epoch ms when the undo window closes. */
   undoDeadlineMs?: number;
+  /** Epoch ms when action expires (for auto-veto) */
+  expiresAt?: number;
   /** Idempotency: whether the write has already been applied. */
   applied: boolean;
   /** Callback URL for webhook actions */
   callbackUrl?: string;
   /** Webhook secret for signing callbacks */
   webhookSecret?: string;
+  /** Concise 1-line risk reason for display */
+  riskReason?: string;
 }
 
 export interface SessionInfo {

@@ -239,6 +239,14 @@ class EmulatorBridge implements AppBridge {
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
+    // Check if we should show visual feedback
+    const showFeedback = this.statusEl?.textContent?.includes('feedback:');
+    if (showFeedback) {
+      // Add subtle visual feedback effect
+      ctx.fillStyle = '#113311';
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    }
+
     ctx.font = '13px "Courier New", monospace';
     ctx.textBaseline = 'top';
     for (const block of page.textObject) {

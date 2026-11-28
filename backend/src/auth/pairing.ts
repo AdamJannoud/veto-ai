@@ -139,4 +139,9 @@ export class PairingManager {
   getSessions(): Map<string, SessionInfo> {
     return this.sessions;
   }
+
+  /** Revoke/delete a session token from the internal store. */
+  revokeSession(sessionToken: string): boolean {
+    return this.sessions.delete(sessionToken);
+  }
 }

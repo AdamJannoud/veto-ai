@@ -180,6 +180,10 @@ export interface QueueItem {
   after?: string;
   /** Diff Guard: quoted file content preview. */
   quotedFileContent?: string;
+  /** Risk reason for lockdown or high-risk actions */
+  riskReason?: string;
+  /** Expiration timestamp for auto-veto countdown */
+  expiresAt?: number;
   status: QueueItemStatus;
   createdAt: number;
 }
@@ -196,6 +200,8 @@ export interface AppState {
   paired: boolean;
   sessionToken: string | null;
   pairingCode: string | null;
+  /** Global lockdown status from backend */
+  lockdownActive: boolean;
   /** Pending authorization requests. */
   queue: QueueItem[];
   /** Completed requests (approved / vetoed / undone) for audit display. */
@@ -211,6 +217,10 @@ export interface AppState {
   /** Epoch ms when the undo window closes. */
   undoDeadlineMs: number | null;
   lastResult: LastResult | null;
+  /** Temporary banner message (e.g., pairing success, action confirmation) */
+  banner: { message: string; expiresAt: number } | null;
+  /** Visual feedback state for navigation and taps */
+  feedback: { type: 'nav' | 'tap'; expiresAt: number } | null;
 }
 
 /** Neutral, temple-first input model (source is deliberately not modeled). */
@@ -225,6 +235,7 @@ export type AppInput =
   | { kind: 'QUEUE_PUSH'; item: QueueItem }
   | { kind: 'QUEUE_REPLACE'; items: QueueItem[] }
   | { kind: 'MODE_SET'; mode: AppMode }
+  | { kind: 'LOCKDOWN_SET'; active: boolean }
   | { kind: 'DEMO_START' };
 
 export type ConfirmOption = 'APPROVE' | 'VIEW_ONLY' | 'VETO';
@@ -308,6 +319,7 @@ export function initialState(overrides?: Partial<AppState>): AppState {
     paired: false,
     sessionToken: null,
     pairingCode: generatePairingCode(),
+    lockdownActive: false,
     queue: [],
     history: [],
     focusIndex: 0,
@@ -316,6 +328,8 @@ export function initialState(overrides?: Partial<AppState>): AppState {
     undoItemId: null,
     undoDeadlineMs: null,
     lastResult: null,
+    banner: null,
+    feedback: null,
   };
   return { ...base, ...overrides };
 }
@@ -350,6 +364,22 @@ const EFFECT = {
   stopRecording: (): Effect => ({ type: 'STOP_RECORDING' }),
   noop: (): Effect => ({ type: 'NOOP' }),
 };
+
+/** Show a temporary banner message */
+function showBanner(state: AppState, message: string, durationMs: number = 2500): AppState {
+  return {
+    ...state,
+    banner: { message, expiresAt: Date.now() + durationMs },
+  };
+}
+
+/** Show visual feedback for navigation or tap */
+function showFeedback(state: AppState, type: 'nav' | 'tap', durationMs: number = 300): AppState {
+  return {
+    ...state,
+    feedback: { type, expiresAt: Date.now() + durationMs },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Layout engine (vertical stack within 576x288, no background/fill properties)
@@ -426,13 +456,18 @@ function makePage(screen: ScreenId, rows: RowSpec[]): Page {
 // ---------------------------------------------------------------------------
 
 const MODE_TAG: Record<AppMode, string> = {
-  LIVE: '',
+  LIVE: ' ● LIVE',
   'RULE-MODE': ' [RULE-MODE]',
   DEMO: ' [DEMO]',
 };
 
+/** Get the lockdown badge text for the HUD header */
+function getLockdownBadge(lockdownActive: boolean): string {
+  return lockdownActive ? ' 🔒 LOCKDOWN' : '';
+}
+
 function formatQueueRow(item: QueueItem, focused: boolean, index: number): string {
-  const marker = focused ? '●' : '○';
+  const marker = focused ? '▸' : ' ';
   const tags = item.tags.length > 0 ? ' ' + item.tags.map((t) => `[${t}]`).join('') : '';
   return `${marker} ${index + 1}. ${item.title}${tags}`;
 }
@@ -452,7 +487,7 @@ function viewPairing(state: AppState): Page {
 
 function viewQueue(state: AppState): Page {
   const rows: RowSpec[] = [];
-  rows.push({ text: `VETO AI${MODE_TAG[state.mode]}`, color: 4, name: 'title' });
+  rows.push({ text: `VETO AI${MODE_TAG[state.mode]}${getLockdownBadge(state.lockdownActive)}`, color: 4, name: 'title' });
 
   if (state.queue.length === 0) {
     rows.push({ text: 'No pending actions', color: 2, name: 'empty' });
@@ -514,6 +549,17 @@ function viewConfirm(state: AppState): Page {
     rows.push({ text: `Quote: ${item.quotedFileContent}`, color: 3, name: 'quote' });
   }
 
+  // Display risk reason if available
+  if (item.riskReason) {
+    rows.push({ text: `WHY: ${item.riskReason}`, color: 2, name: 'riskReason' });
+  }
+
+  // Display auto-veto countdown if expiration time is set
+  if (item.expiresAt) {
+    const remainingSeconds = Math.max(0, Math.ceil((item.expiresAt - Date.now()) / 1000));
+    rows.push({ text: `AUTO-VETO: ${remainingSeconds}s`, color: 1, name: 'countdown' });
+  }
+
   const options = confirmOptionsFor(item);
   const focus = clampFocus(options.length, state.confirmFocusIndex);
   const optionLines = options.map((opt, i) => {
@@ -559,20 +605,45 @@ function viewStatus(state: AppState): Page {
 // ---------------------------------------------------------------------------
 
 export function view(state: AppState, nowMs: number = Date.now()): Page {
-  switch (state.screen) {
-    case 'PAIRING':
-      return viewPairing(state);
-    case 'QUEUE':
-      return viewQueue(state);
-    case 'RECORDING':
-      return viewRecording();
-    case 'CONFIRM':
-      return viewConfirm(state);
-    case 'UNDO_WINDOW':
-      return viewUndo(state, nowMs);
-    case 'STATUS':
-      return viewStatus(state);
+  // Clear expired banners and feedback
+  const currentState = { ...state };
+  if (currentState.banner && currentState.banner.expiresAt <= nowMs) {
+    currentState.banner = null;
   }
+  if (currentState.feedback && currentState.feedback.expiresAt <= nowMs) {
+    currentState.feedback = null;
+  }
+
+  let page: Page;
+  switch (currentState.screen) {
+    case 'PAIRING':
+      page = viewPairing(currentState);
+      break;
+    case 'QUEUE':
+      page = viewQueue(currentState);
+      break;
+    case 'RECORDING':
+      page = viewRecording();
+      break;
+    case 'CONFIRM':
+      page = viewConfirm(currentState);
+      break;
+    case 'UNDO_WINDOW':
+      page = viewUndo(currentState, nowMs);
+      break;
+    case 'STATUS':
+      page = viewStatus(currentState);
+      break;
+    default:
+      page = viewQueue(currentState);
+  }
+
+  // Overlay banner if active
+  if (currentState.banner && currentState.banner.expiresAt > nowMs) {
+    return overlayBanner(page, currentState.banner.message);
+  }
+
+  return page;
 }
 
 // ---------------------------------------------------------------------------
@@ -590,21 +661,26 @@ function approveTransition(
   nowMs: number,
 ): StepResult {
   const approved: QueueItem = { ...item, status: 'APPROVED' };
-  const nextState: AppState = {
-    ...state,
-    screen: 'UNDO_WINDOW',
-    queue: withItemRemoved(state, item.id),
-    history: [...state.history, approved],
-    confirmItemId: null,
-    confirmFocusIndex: 0,
-    undoItemId: item.id,
-    undoDeadlineMs: nowMs + UNDO_WINDOW_MS,
-    lastResult: {
-      action: action === 'APPROVED' ? 'APPROVED' : 'VIEW_ONLY',
-      itemId: item.id,
-      atMs: nowMs,
+  const confirmationMessage = action === 'APPROVED' ? '✓ APPROVED' : '✓ VIEW-ONLY';
+  const nextState: AppState = showBanner(
+    {
+      ...state,
+      screen: 'UNDO_WINDOW',
+      queue: withItemRemoved(state, item.id),
+      history: [...state.history, approved],
+      confirmItemId: null,
+      confirmFocusIndex: 0,
+      undoItemId: item.id,
+      undoDeadlineMs: nowMs + UNDO_WINDOW_MS,
+      lastResult: {
+        action: action === 'APPROVED' ? 'APPROVED' : 'VIEW_ONLY',
+        itemId: item.id,
+        atMs: nowMs,
+      },
     },
-  };
+    confirmationMessage,
+    1200
+  );
   const effect: Effect =
     action === 'APPROVED' ? { type: 'APPROVE', itemId: item.id } : { type: 'VIEW_ONLY', itemId: item.id };
   return { nextState, effects: [effect, EFFECT.persist()] };
@@ -612,17 +688,21 @@ function approveTransition(
 
 function vetoTransition(state: AppState, item: QueueItem, nowMs: number): StepResult {
   const vetoed: QueueItem = { ...item, status: 'VETOED' };
-  const nextState: AppState = {
-    ...state,
-    screen: 'STATUS',
-    queue: withItemRemoved(state, item.id),
-    history: [...state.history, vetoed],
-    confirmItemId: null,
-    confirmFocusIndex: 0,
-    undoItemId: null,
-    undoDeadlineMs: null,
-    lastResult: { action: 'VETOED', itemId: item.id, atMs: nowMs },
-  };
+  const nextState: AppState = showBanner(
+    {
+      ...state,
+      screen: 'STATUS',
+      queue: withItemRemoved(state, item.id),
+      history: [...state.history, vetoed],
+      confirmItemId: null,
+      confirmFocusIndex: 0,
+      undoItemId: null,
+      undoDeadlineMs: null,
+      lastResult: { action: 'VETOED', itemId: item.id, atMs: nowMs },
+    },
+    '✓ VETO SENT',
+    1200
+  );
   return { nextState, effects: [{ type: 'VETO', itemId: item.id }, EFFECT.persist()] };
 }
 
@@ -648,14 +728,14 @@ function stepPairing(state: AppState, input: AppInput): StepResult {
       return { nextState: state, effects: [EFFECT.shutdown()] };
     case 'PAIR_RESOLVED':
       return {
-        nextState: {
+        nextState: showBanner({
           ...state,
           paired: true,
           sessionToken: input.token,
           mode: 'LIVE',
           screen: 'QUEUE',
           focusIndex: 0,
-        },
+        }, '✓ PAIRED · LIVE SYNC ACTIVE', 2500),
         effects: [EFFECT.persist()],
       };
     default:
@@ -687,7 +767,11 @@ function stepQueue(state: AppState, input: AppInput): StepResult {
       const len = state.queue.length;
       if (len === 0) return { nextState: state, effects: [EFFECT.noop()] };
       return {
-        nextState: { ...state, focusIndex: (state.focusIndex + 1) % len },
+        nextState: showFeedback(
+          { ...state, focusIndex: (state.focusIndex + 1) % len },
+          'nav',
+          300
+        ),
         effects: [EFFECT.persist()],
       };
     }
@@ -695,7 +779,11 @@ function stepQueue(state: AppState, input: AppInput): StepResult {
       const len = state.queue.length;
       if (len === 0) return { nextState: state, effects: [EFFECT.noop()] };
       return {
-        nextState: { ...state, focusIndex: (state.focusIndex - 1 + len) % len },
+        nextState: showFeedback(
+          { ...state, focusIndex: (state.focusIndex - 1 + len) % len },
+          'nav',
+          300
+        ),
         effects: [EFFECT.persist()],
       };
     }
@@ -736,14 +824,22 @@ function stepConfirm(state: AppState, input: AppInput, nowMs: number): StepResul
       const dir = input.kind === 'SWIPE_DOWN' ? 1 : -1;
       const focus = clampFocus(len, state.confirmFocusIndex);
       return {
-        nextState: { ...state, confirmFocusIndex: (focus + dir + len) % len },
+        nextState: showFeedback(
+          { ...state, confirmFocusIndex: (focus + dir + len) % len },
+          'nav',
+          300
+        ),
         effects: [EFFECT.persist()],
       };
     }
     case 'TAP': {
       if (!item) {
         return {
-          nextState: { ...state, screen: 'QUEUE', confirmItemId: null },
+          nextState: showFeedback(
+            { ...state, screen: 'QUEUE', confirmItemId: null },
+            'tap',
+            300
+          ),
           effects: [EFFECT.persist()],
         };
       }
@@ -793,6 +889,8 @@ export function step(state: AppState, input: AppInput, nowMs: number = Date.now(
   switch (input.kind) {
     case 'MODE_SET':
       return { nextState: { ...state, mode: input.mode }, effects: [EFFECT.persist()] };
+    case 'LOCKDOWN_SET':
+      return { nextState: { ...state, lockdownActive: input.active }, effects: [EFFECT.persist()] };
     case 'QUEUE_REPLACE':
       return {
         nextState: {
@@ -945,4 +1043,38 @@ export function validatePage(page: Page): PageValidation {
   }
 
   return { valid: true };
+}
+
+/** Overlay a temporary banner message on top of an existing page */
+function overlayBanner(page: Page, message: string): Page {
+  const bannerRows: RowSpec[] = [
+    { text: message, color: 4, name: 'banner' }
+  ];
+  
+  const { textObject: bannerText, captureCount: bannerCapture } = stackRows(bannerRows);
+  
+  if (bannerText.length === 0) {
+    return page; // Banner couldn't be rendered due to space constraints
+  }
+  
+  // Create a new page with banner at the top and existing content below
+  // We need to rebuild the page to ensure proper layout
+  const bannerHeight = bannerText[0].height + 4; // Add some margin
+  
+  // Shift existing content down to make room for banner
+  const shiftedText = page.textObject.map(block => ({
+    ...block,
+    yPosition: block.yPosition + bannerHeight,
+  }));
+  
+  // Filter out content that would overflow the canvas
+  const visibleText = shiftedText.filter(block => 
+    block.yPosition + block.height <= CANVAS_HEIGHT - MARGIN_Y
+  );
+  
+  return {
+    ...page,
+    textObject: [...bannerText, ...visibleText],
+    captureCount: page.captureCount + bannerCapture,
+  };
 }

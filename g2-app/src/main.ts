@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Veto AI — Bootstrap, localStorage persistence & effect executor.
  *
  * Wires the pure state machine (core.ts) to the transport (bridge.ts) and the
@@ -53,6 +53,7 @@ export async function boot(bridge: AppBridge): Promise<void> {
   let undoTimer: ReturnType<typeof setTimeout> | null = null;
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
   let queuePollTimer: ReturnType<typeof setInterval> | null = null;
+  let pairingPollTimer: ReturnType<typeof setInterval> | null = null;
 
   const clearUndoTimers = (): void => {
     if (undoTimer !== null) {
@@ -70,12 +71,24 @@ export async function boot(bridge: AppBridge): Promise<void> {
       clearInterval(queuePollTimer);
       queuePollTimer = null;
     }
+    if (pairingPollTimer !== null) {
+      clearInterval(pairingPollTimer);
+      pairingPollTimer = null;
+    }
   };
 
   const renderCurrent = async (nowMs: number): Promise<void> => {
     const page = view(state, nowMs);
     await bridge.render(page, prevPage);
     prevPage = page;
+    
+    // Update status with feedback info for emulator
+    if (bridge.kind === 'emulator' && state.feedback) {
+      const statusEl = document.getElementById('veto-status');
+      if (statusEl) {
+        statusEl.textContent += ` | feedback: ${state.feedback.type}`;
+      }
+    }
   };
 
   // -- write dispatch (backend) ----------------------------------------------
@@ -119,6 +132,7 @@ export async function boot(bridge: AppBridge): Promise<void> {
     try {
       const result = await api.getActions(currentToken);
       await apply({ kind: 'QUEUE_REPLACE', items: result.actions });
+      await apply({ kind: 'LOCKDOWN_SET', active: Boolean(result.lockdownActive) });
     } catch (err) {
       // If we get a 401 error, the token is invalid - clear it and go back to pairing
       if (err instanceof ApiError && err.status === 401) {
@@ -223,6 +237,22 @@ export async function boot(bridge: AppBridge): Promise<void> {
       }
     } else {
       clearPollTimers();
+    }
+
+    // Pairing polling: poll every 2 seconds when on PAIRING screen without token
+    if (state.screen === 'PAIRING' && !state.sessionToken) {
+      if (pairingPollTimer === null) {
+        // Poll immediately and then every 2 seconds
+        void refreshPairing();
+        pairingPollTimer = setInterval(() => {
+          void refreshPairing();
+        }, 2000);
+      }
+    } else {
+      if (pairingPollTimer !== null) {
+        clearInterval(pairingPollTimer);
+        pairingPollTimer = null;
+      }
     }
   };
 

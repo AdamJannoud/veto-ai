@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Veto AI — Telegram Bot Adapter
  * 
  * Node 20 native fetch implementation for Telegram Bot API with:
@@ -111,6 +111,25 @@ export class TelegramAdapter {
     return this.pairedChats;
   }
 
+  /** Get lockdown status from backend */
+  private async getLockdownStatus(sessionToken?: string): Promise<boolean> {
+    if (!sessionToken) return false;
+    
+    try {
+      const backendUrl = process.env.BACKEND_URL || 'http://localhost:8787';
+      const response = await fetch(`${backendUrl}/api/actions?token=${sessionToken}`);
+      
+      if (response.ok) {
+        const data = await response.json() as { lockdownActive?: boolean };
+        return data.lockdownActive ?? false;
+      }
+    } catch (error) {
+      console.warn('Failed to get lockdown status:', error);
+    }
+    
+    return false;
+  }
+
   private async telegramRequest<T>(method: string, body?: Record<string, unknown>): Promise<T> {
     if (!this.isConfigured()) {
       throw new MissingTelegramTokenError();
@@ -151,6 +170,45 @@ export class TelegramAdapter {
   }
 
   /**
+   * Get the main menu inline keyboard
+   */
+  private getMainMenuKeyboard(lockdownActive: boolean = false): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    return {
+      inline_keyboard: [
+        [
+          { text: '📊 Status', callback_data: 'cmd:status' },
+          { text: '📋 Pending Queue', callback_data: 'cmd:queue' }
+        ],
+        [
+          { text: '📜 Audit Log', callback_data: 'cmd:audit' },
+          { text: '🛡️ Safety Policy', callback_data: 'cmd:policy' }
+        ],
+        [
+          { 
+            text: lockdownActive ? '🟢 Resume Agents' : '🚨 Freeze Agents', 
+            callback_data: 'cmd:toggle_lockdown' 
+          },
+          { text: '🔌 Disconnect', callback_data: 'cmd:disconnect' }
+        ]
+      ]
+    };
+  }
+
+  /**
+   * Get the receipt quick-action inline keyboard
+   */
+  private getReceiptKeyboard(): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    return {
+      inline_keyboard: [
+        [
+          { text: '📋 Pending Queue', callback_data: 'cmd:queue' },
+          { text: '📜 Audit Log', callback_data: 'cmd:audit' }
+        ]
+      ]
+    };
+  }
+
+  /**
    * Send a message to a Telegram chat
    */
   async sendMessage(
@@ -165,6 +223,7 @@ export class TelegramAdapter {
     return this.telegramRequest<{ message_id: number }>('sendMessage', {
       chat_id: chatId,
       text,
+      parse_mode: 'Markdown',
       ...options,
     });
   }
@@ -185,6 +244,7 @@ export class TelegramAdapter {
       chat_id: chatId,
       message_id: messageId,
       text,
+      parse_mode: 'Markdown',
       ...options,
     });
   }
@@ -195,14 +255,15 @@ export class TelegramAdapter {
   async sendActionReceipt(
     chatId: number | string,
     action: ActionRecord,
-    decision: 'APPROVED' | 'VETOED' | 'UNDONE',
-    source: 'G2' | 'WEB'
+    decision: 'APPROVED' | 'VETOED' | 'UNDONE' | 'BLOCKED',
+    source: 'G2' | 'WEB' | 'SYSTEM'
   ): Promise<void> {
-    const emoji = decision === 'APPROVED' ? '✅' : decision === 'VETOED' ? '❌' : '↩️';
+    const emoji = decision === 'APPROVED' ? '✅' : decision === 'VETOED' ? '❌' : decision === 'UNDONE' ? '↩️' : '🔒';
+    const formattedDecision = decision === 'BLOCKED' ? 'BLOCKED · LOCKDOWN' : decision;
     const sourceBadge = source === 'G2' ? '[G2]' : '[WEB]';
     
     const message = [
-      `${emoji} *${decision}* ${sourceBadge}`,
+      `${emoji} *${formattedDecision}* ${sourceBadge}`,
       `*Action:* ${action.title}`,
       `*Agent:* ${action.agentName}`,
       `*Risk:* ${action.risk}`,
@@ -219,11 +280,14 @@ export class TelegramAdapter {
     try {
       await this.sendMessage(chatId, message.join('\n'), {
         parse_mode: 'Markdown',
+        reply_markup: this.getReceiptKeyboard(),
       });
     } catch (error) {
       // Fallback to plain text if Markdown parsing fails
       if (error instanceof TelegramError && error.code === 'TELEGRAM_API_ERROR') {
-        await this.sendMessage(chatId, message.join('\n'));
+        await this.sendMessage(chatId, message.join('\n'), {
+          reply_markup: this.getReceiptKeyboard(),
+        });
       } else {
         throw error;
       }
@@ -270,6 +334,8 @@ export class TelegramAdapter {
       await this.handleStatusCommand(chatId);
     } else if (text.startsWith('/help')) {
       await this.handleHelpCommand(chatId);
+    } else if (text.startsWith('/menu')) {
+      await this.handleMenuCommand(chatId);
     }
   }
 
@@ -282,10 +348,18 @@ export class TelegramAdapter {
 
     if (!pairingCode || !/^\d{6}$/.test(pairingCode)) {
       await this.sendMessage(chatId, 
-        '❌ *Invalid pairing code*\n\n' +
-        'Please provide a valid 6-digit pairing code:\n' +
-        '`/start 123456`\n\n' +
-        'Get your pairing code from the Veto AI app on your G2 glasses.'
+        '🤖 *Welcome to Veto AI*\n\n' +
+        'I\'m your AI Firewall assistant for Even Realities G2 glasses.\n\n' +
+        '*To get started:*\n' +
+        '1. Open Veto AI on your G2 glasses\n' +
+        '2. Get your 6-digit pairing code\n' +
+        '极. Use `/start 123456` with your code\n\n' +
+        'Once paired, you\'ll receive real-time notifications for action approvals and vetoes.\n\n' +
+        'Use the buttons below to explore:',
+        { 
+          parse_mode: 'Markdown',
+          reply_markup: this.getMainMenuKeyboard() 
+        }
       );
       return;
     }
@@ -323,7 +397,8 @@ export class TelegramAdapter {
           `Pairing code: \`${pairingCode}\`\n` +
           'You will now receive real-time notifications for action approvals and vetoes from your G2 glasses.\n\n' +
           'Your G2 app should now transition to LIVE QUEUE mode.\n\n' +
-          'Use `/status` to check your current status.'
+          'Use the buttons below to explore or type `/menu` for options.',
+          { reply_markup: this.getMainMenuKeyboard() }
         );
       } else {
         await this.sendMessage(chatId,
@@ -404,12 +479,28 @@ export class TelegramAdapter {
       '*Commands:*\n' +
       '`/start <code>` - Pair with your G2 glasses using a 6-digit code\n' +
       '`/status` - Check your current status and connection\n' +
+      '`/menu` - Show interactive menu\n' +
       '`/help` - Show this help message\n\n' +
       '*Features:*\n' +
       '• Real-time action approval notifications\n' +
       '• Veto and undo receipts from G2 glasses\n' +
-      '• Status monitoring and alerts\n\n' +
+      '• Status monitoring and alerts\n' +
+      '• Interactive inline menus\n\n' +
       'Pair with your G2 glasses to get started!' 
+    );
+  }
+
+  /**
+   * Handle /menu command
+   */
+  private async handleMenuCommand(chatId: number): Promise<void> {
+    const sessionToken = this.pairedChats.get(chatId.toString());
+    const lockdownActive = await this.getLockdownStatus(sessionToken);
+    
+    await this.sendMessage(chatId,
+      '📱 *Veto AI Menu*\n\n' +
+      'Use the buttons below to explore different options:', 
+      { reply_markup: this.getMainMenuKeyboard(lockdownActive) }
     );
   }
 
@@ -417,16 +508,13 @@ export class TelegramAdapter {
    * Handle callback queries (for inline keyboards)
    */
   private async handleCallbackQuery(callbackQuery: TelegramCallbackQuery): Promise<void> {
-    // This would handle interactive buttons for quick approvals/vetoes
-    // from Telegram when integrated with the Policy Firewall
-    
     const chatId = callbackQuery.message?.chat.id;
     const messageId = callbackQuery.message?.message_id;
     const data = callbackQuery.data;
 
     if (!chatId || !messageId || !data) return;
 
-    // Acknowledge the callback
+    // Acknowledge the callback immediately to clear the loading spinner
     try {
       await this.telegramRequest('answerCallbackQuery', {
         callback_query_id: callbackQuery.id,
@@ -435,8 +523,278 @@ export class TelegramAdapter {
       // Ignore errors in callback acknowledgment
     }
 
-    // In a real implementation, this would process the action decision
-    // and update the message with the result
+    // Route the callback data to appropriate handlers
+    if (data.startsWith('cmd:')) {
+      await this.handleMenuCommandCallback(chatId, messageId, data);
+    }
+    // In a real implementation, this would also process action decision buttons
+    // for quick approvals/vetoes from Telegram when integrated with the Policy Firewall
+  }
+
+  /**
+   * Handle menu command callbacks from inline keyboards
+   */
+  private async handleMenuCommandCallback(chatId: number, messageId: number, data: string): Promise<void> {
+    const command = data.slice(4); // Remove 'cmd:' prefix
+
+    switch (command) {
+      case 'status':
+        await this.handleStatusCallback(chatId, messageId);
+        break;
+      case 'queue':
+        await this.handleQueueCallback(chatId, messageId);
+        break;
+      case 'audit':
+        await this.handleAuditCallback(chatId, messageId);
+        break;
+      case 'policy':
+        await this.handlePolicyCallback(chatId, messageId);
+        break;
+      case 'toggle_lockdown':
+        await this.handleToggleLockdownCallback(chatId, messageId);
+        break;
+      case 'disconnect':
+        await this.handleDisconnectCallback(chatId, messageId);
+        break;
+      default:
+        // Unknown command, show main menu
+        const sessionToken = this.pairedChats.get(chatId.toString());
+        const lockdownActive = await this.getLockdownStatus(sessionToken);
+        await this.editMessageText(chatId, messageId, 
+          '❓ *Unknown command*\n\极' +
+          'Please select a valid option:',
+          { reply_markup: this.getMainMenuKeyboard(lockdownActive) }
+        );
+    }
+  }
+
+  /**
+   * Handle status command callback
+   */
+  private async handleStatusCallback(chatId: number, messageId: number): Promise<void> {
+    const sessionToken = this.pairedChats.get(chatId.toString());
+    
+    if (!sessionToken) {
+      await this.editMessageText(chatId, messageId,
+        '📊 *Veto AI Status*\n\n' +
+        '❌ *Not paired*\n' +
+        'You are not currently paired with any G2 glasses.\n\n' +
+        'Use `/start <code>` with a 6-digit pairing code from your G2 glasses to get started.',
+        { reply_markup: this.getMainMenuKeyboard() }
+      );
+      return;
+    }
+
+    // Check backend for current status
+    try {
+      const backendUrl = process.env.BACKEND_URL || 'http://localhost:8787';
+      const actionsResponse = await fetch(`${backendUrl}/api/actions?token=${sessionToken}`);
+      
+      if (actionsResponse.ok) {
+        const data = await actionsResponse.json() as { actions: Array<{ status: string }> };
+        const pendingCount = data.actions.filter(a => a.status === 'PENDING').length;
+        const approvedCount = data.actions.filter(a => a.status === 'APPROVED').length;
+        const vetoedCount = data.actions.filter(a => a.status === 'VETOED').length;
+        
+        await this.editMessageText(chatId, messageId,
+          '📊 *Veto AI Status*\n\n' +
+          '✅ *Paired and active*\n' +
+          `• *Pending actions:* ${pendingCount}\n` +
+          `• *Approved actions:* ${approvedCount}\n` +
+          `• *Vetoed actions:* ${vetoedCount}\n\n` +
+          'You will receive real-time notifications for all action decisions from your G2 glasses.',
+          { reply_markup: this.getMainMenuKeyboard() }
+        );
+      } else {
+        await this.editMessageText(chatId, messageId,
+          '📊 *Veto AI Status*\n\n' +
+          '✅ *Paired*\n' +
+          '• *Backend status:* Connected\n' +
+          '• *Notifications:* Enabled\n\n' +
+          'You are paired and ready to receive action notifications.',
+          { reply_markup: this.getMainMenuKeyboard() }
+        );
+      }
+    } catch (error) {
+      await this.editMessageText(chatId, messageId,
+        '📊 *Veto AI Status*\n\n' +
+        '⚠️ *Paired but backend unreachable*\n' +
+        'You are paired but the backend is currently unavailable.\n\n' +
+        'Error: ' + (error instanceof Error ? error.message : 'Connection failed'),
+        { reply_markup: this.getMainMenuKeyboard() }
+      );
+    }
+  }
+
+  /**
+   * Handle queue command callback
+   */
+  private async handleQueueCallback(chatId: number, messageId: number): Promise<void> {
+    const sessionToken = this.pairedChats.get(chatId.toString());
+    
+    if (!sessionToken) {
+      await this.editMessageText(chatId, messageId,
+        '📋 *Pending Queue*\n\n' +
+        '❌ *Not paired*\n' +
+        'You need to be paired to view pending actions.\n\n' +
+        'Use `/start <code>` with a 6-digit pairing code from your G2 glasses.',
+        { reply_markup: this.getMainMenuKeyboard() }
+      );
+      return;
+    }
+
+    try {
+      const backendUrl = process.env.BACKEND_URL || 'http://localhost:8787';
+      const actionsResponse = await fetch(`${backendUrl}/api/actions?token=${sessionToken}`);
+      
+      if (actionsResponse.ok) {
+        const data = await actionsResponse.json() as { actions: Array<ActionRecord> };
+        const pendingActions = data.actions.filter(a => a.status === 'PENDING');
+        
+        if (pendingActions.length === 0) {
+          await this.editMessageText(chatId, messageId,
+            '📋 *Pending Queue*\n\n' +
+            '✅ *No pending actions*\n' +
+            'All actions have been resolved.\n\n' +
+            'You will be notified when new actions require approval.',
+            { reply_markup: this.getMainMenuKeyboard() }
+          );
+          return;
+        }
+
+        const message = [
+          '📋 *Pending Queue*\n\n',
+          `*${pendingActions.length} pending action${pendingActions.length === 1 ? '' : 's'}*\n`
+        ];
+
+        // Show up to 5 pending actions
+        pendingActions.slice(0, 5).forEach((action, index) => {
+          message.push(`\n*${index + 1}. ${action.title}*`);
+          message.push(`• *Agent:* ${action.agentName}`);
+          message.push(`• *Risk:* ${action.risk}`);
+          if (action.tags.length > 0) {
+            message.push(`• *Tags:* ${action.tags.join(', ')}`);
+          }
+        });
+
+        if (pendingActions.length > 5) {
+          message.push(`\n...and ${pendingActions.length - 5} more actions`);
+        }
+
+        await this.editMessageText(chatId, messageId, message.join('\n'), {
+          parse_mode: 'Markdown',
+          reply_markup: this.getMainMenuKeyboard()
+        });
+      } else {
+        await this.editMessageText(chatId, messageId,
+          '📋 *Pending Queue*\n\n' +
+          '⚠️ *Cannot fetch queue*\n' +
+          'Unable to retrieve pending actions from backend.',
+          { reply_markup: this.getMainMenuKeyboard() }
+        );
+      }
+    } catch (error) {
+      await this.editMessageText(chatId, messageId,
+        '📋 *Pending Queue*\n\n' +
+        '❌ *Error*\n' +
+        'Failed to fetch pending actions.\n\n' +
+        'Error: ' + (error instanceof Error ? error.message : 'Unknown error'),
+        { reply_markup: this.getMainMenuKeyboard() }
+      );
+    }
+  }
+
+  /**
+   * Handle audit command callback
+   */
+  private async handleAuditCallback(chatId: number, messageId: number): Promise<void> {
+    const sessionToken = this.pairedChats.get(chatId.toString());
+    
+    if (!sessionToken) {
+      await this.editMessageText(chatId, messageId,
+        '📜 *Audit Log*\n\n' +
+        '❌ *Not paired*\n' +
+        'You need to be paired to view audit history.\n\n' +
+        'Use `/start <code>` with a 6-digit pairing code from your G2 glasses.',
+        { reply_markup: this.getMainMenuKeyboard() }
+      );
+      return;
+    }
+
+    try {
+      const backendUrl = process.env.BACKEND_URL || 'http://localhost:8787';
+      const auditResponse = await fetch(`${backendUrl}/api/dashboard/audit?token=${sessionToken}&limit=5`);
+      
+      if (auditResponse.ok) {
+        const data = await auditResponse.json() as { actions: Array<ActionRecord> };
+        const resolvedActions = data.actions.filter(a => a.status !== 'PENDING');
+        
+        if (resolvedActions.length === 0) {
+          await this.editMessageText(chatId, messageId,
+            '📜 *Audit Log*\n\n' +
+            '📝 *No resolved actions*\n' +
+            'No actions have been approved or vetoed yet.\n\n' +
+            'Check back after making some decisions.',
+            { reply_markup: this.getMainMenuKeyboard() }
+          );
+          return;
+        }
+
+        const message = [
+          '📜 *Audit Log*\n\n',
+          `*Last ${resolvedActions.length} resolved action${resolvedActions.length === 1 ? '' : 's'}*\n`
+        ];
+
+        resolvedActions.forEach((action, index) => {
+          const emoji = action.status === 'APPROVED' ? '✅' : action.status === 'VETOED' ? '❌' : '↩️';
+          const timestamp = action.approvedAt ? new Date(action.approvedAt).toLocaleString() : new Date(action.createdAt).toLocaleString();
+          
+          message.push(`\n${emoji} *${index + 1}. ${action.title}*`);
+          message.push(`• *Status:* ${action.status}`);
+          message.push(`• *Time:* ${timestamp}`);
+          message.push(`• *Risk:* ${action.risk}`);
+        });
+
+        await this.editMessageText(chatId, messageId, message.join('\n'), {
+          parse_mode: 'Markdown',
+          reply_markup: this.getMainMenuKeyboard()
+        });
+      } else {
+        await this.editMessageText(chatId, messageId,
+          '📜 *Audit Log*\n\n' +
+          '⚠️ *Cannot fetch audit log*\n' +
+          'Unable to retrieve audit history from backend.',
+          { reply_markup: this.getMainMenuKeyboard() }
+        );
+      }
+    } catch (error) {
+      await this.editMessageText(chatId, messageId,
+        '📜 *Audit Log*\n\n' +
+        '❌ *Error*\n' +
+        'Failed to fetch audit history.\n\n' +
+        'Error: ' + (error instanceof Error ? error.message : 'Unknown error'),
+        { reply_markup: this.getMainMenuKeyboard() }
+      );
+    }
+  }
+
+  /**
+   * Handle policy command callback
+   */
+  private async handlePolicyCallback(chatId: number, messageId: number): Promise<void> {
+    await this.editMessageText(chatId, messageId,
+      '🛡️ *Safety Policy*\n\n' +
+      '*Zero-Trust Rules:*\n\n' +
+      '• *[EXT!]* External email domain + writer/editor permission → *HIGH* risk\n' +
+      '• *[PII!]* Email addresses, phone numbers, card numbers → *HIGH* risk\n' +
+      '• *Diff Guard* Shows exact Before→After preview before any write\n' +
+      '• *Idempotency* Deduplicates writes by action ID\n' +
+      '• *Daily Caps* Enforces daily write/LLM call limits\n\n' +
+      '*G2 HUD Confirmation Required:*\n' +
+      '• All HIGH risk actions require explicit G2 approval\n' +
+      '• 60-second snapshot undo available for all writes',
+      { reply_markup: this.getMainMenuKeyboard() }
+    );
   }
 
   /**
@@ -474,6 +832,31 @@ export class TelegramAdapter {
       console.log('[TELEGRAM] Webhook deleted successfully');
     } catch (error) {
       console.warn('[TELEGRAM] Could not delete webhook:', error instanceof Error ? error.message : 'Unknown error');
+    }
+
+    // Set up bot commands and menu button for better UX
+    try {
+      await this.telegramRequest('setMyCommands', {
+        commands: [
+          { command: 'menu', description: 'Open interactive control menu' },
+          { command: 'status', description: 'Check G2 glasses & backend status' },
+          { command: 'queue', description: 'View pending AI agent actions' },
+          { command: 'audit', description: 'View recent approvals & vetoes' },
+          { command: 'help', description: 'Show help & pairing guide' }
+        ]
+      });
+      console.log('[TELEGRAM] Bot commands configured');
+    } catch (error) {
+      console.warn('[TELEGRAM] Could not set bot commands:', error instanceof Error ? error.message : 'Unknown error');
+    }
+
+    try {
+      await this.telegramRequest('setChatMenuButton', {
+        menu_button: { type: 'commands' }
+      });
+      console.log('[TELEGRAM] Menu button configured');
+    } catch (error) {
+      console.warn('[TELEGRAM] Could not set menu button:', error instanceof Error ? error.message : 'Unknown error');
     }
 
     // Start polling loop
@@ -541,5 +924,55 @@ export class TelegramAdapter {
     // Demo mode: log instead of editing
     console.log('[TELEGRAM DEMO] Edit message', messageId, 'to', chatId, ':', text);
     return { message_id: messageId };
+  }
+
+  private async handleToggleLockdownCallback(chatId: number, _messageId: number): Promise<void> {
+    const sessionToken = this.pairedChats.get(String(chatId));
+    if (!sessionToken) {
+      await this.sendMessage(chatId, '⚠️ Not paired yet. Use `/start <code>` to pair your G2 glasses.');
+      return;
+    }
+    try {
+      const response = await fetch(`http://localhost:8787/api/zero-trust/lockdown?token=${encodeURIComponent(sessionToken)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${sessionToken}`
+        },
+        body: JSON.stringify({ token: sessionToken })
+      });
+      const data = await response.json() as { lockdownActive?: boolean };
+      const active = Boolean(data.lockdownActive);
+      const text = active
+        ? '🔒 *LOCKDOWN ENABLED*\nAll incoming AI agent actions will be automatically blocked until you resume.'
+        : '🟢 *LOCKDOWN DISABLED*\nAI agent actions resumed normally on your G2 glasses.';
+      await this.sendMessage(chatId, text, { reply_markup: this.getMainMenuKeyboard(active) });
+    } catch {
+      await this.sendMessage(chatId, '❌ Failed to toggle lockdown mode.');
+    }
+  }
+
+  private async handleDisconnectCallback(chatId: number, _messageId: number): Promise<void> {
+    const sessionToken = this.pairedChats.get(String(chatId));
+    if (sessionToken) {
+      try {
+        await fetch(`http://localhost:8787/api/zero-trust/disconnect?token=${encodeURIComponent(sessionToken)}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${sessionToken}`
+          },
+          body: JSON.stringify({ token: sessionToken })
+        });
+      } catch {
+        // Ignore network errors on disconnect
+      }
+      this.pairedChats.delete(String(chatId));
+    }
+    await this.sendMessage(
+      chatId,
+      '🔌 *Disconnected*\nYour G2 glasses have been unpaired and returned to `PAIRING` mode.\n\nSend `/start <code>` anytime to reconnect.',
+      { reply_markup: this.getMainMenuKeyboard(false) }
+    );
   }
 }

@@ -27,6 +27,7 @@ export interface DemoStartResult {
 
 export interface ActionsResult {
   actions: QueueItem[];
+  lockdownActive?: boolean;
 }
 
 export interface WriteResult {
