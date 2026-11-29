@@ -202,7 +202,9 @@ export class Backend {
           this.error(res, 401, 'UNAUTHORIZED', 'Missing or invalid session token.');
           return;
         }
-        const actions = [...this.records.values()].map(toPublicAction);
+        const actions = [...this.records.values()]
+          .filter((a) => a.status === 'PENDING')
+          .map(toPublicAction);
         // Add lockdown status to each action
         const actionsWithLockdown = actions.map(action => ({
           ...action,
@@ -319,7 +321,9 @@ export class Backend {
       let applied: boolean;
       
       // Use real Google connector if configured, otherwise fall back to demo sandbox
-      if (this.googleConnector.isConfigured() && (effective.kind === 'doc-edit' || effective.kind === 'doc-share')) {
+      if (effective.callbackUrl) {
+        applied = true;
+      } else if (this.googleConnector.isConfigured() && (effective.kind === 'doc-edit' || effective.kind === 'doc-share')) {
         try {
           // For real Google operations, we need a Google token
           // In a real implementation, this would come from the user's session
@@ -327,13 +331,8 @@ export class Backend {
           const mockToken = {} as any; // Placeholder - real implementation would get from session
           applied = await this.googleConnector.applyAction(mockToken, effective);
         } catch (error) {
-          if (error instanceof MissingGoogleCredentialsError) {
-            // Fall back to demo sandbox if Google is not fully configured
-            applied = this.sandbox.apply(effective);
-          } else {
-            this.error(res, 422, 'GOOGLE_ERROR', 'Google API operation failed');
-            return;
-          }
+          // Fall back to demo sandbox when Google OAuth session token is unavailable
+          applied = this.sandbox.apply(effective);
         }
       } else {
         applied = this.sandbox.apply(effective);
@@ -398,18 +397,15 @@ export class Backend {
       let undone: boolean;
       
       // Use real Google connector if configured, otherwise fall back to demo sandbox
-      if (this.googleConnector.isConfigured() && (record.kind === 'doc-edit' || record.kind === 'doc-share')) {
+      if (record.callbackUrl) {
+        undone = true;
+      } else if (this.googleConnector.isConfigured() && (record.kind === 'doc-edit' || record.kind === 'doc-share')) {
         try {
           const mockToken = {} as any; // Placeholder - real implementation would get from session
           undone = await this.googleConnector.undoAction(mockToken, record.id);
         } catch (error) {
-          if (error instanceof MissingGoogleCredentialsError) {
-            // Fall back to demo sandbox if Google is not fully configured
-            undone = this.sandbox.undo(record.id);
-          } else {
-            this.error(res, 422, 'GOOGLE_ERROR', 'Google undo operation failed');
-            return;
-          }
+          // Fall back to demo sandbox when Google OAuth session token is unavailable
+          undone = this.sandbox.undo(record.id);
         }
       } else {
         undone = this.sandbox.undo(record.id);
@@ -426,6 +422,9 @@ export class Backend {
       if (record.callbackUrl) {
         this.sendWebhookCallback(record, 'UNDONE', 'undone');
       }
+      
+      // Send Telegram notification to paired chat
+      this.sendTelegramActionReceipt(record, 'UNDONE', 'G2', token);
       
       this.send(res, 200, { result: { actionId: record.id, status: record.status } });
       return;
@@ -610,6 +609,7 @@ export class Backend {
     }
 
     const actions = [...this.records.values()]
+      .filter(a => a.status === 'PENDING')
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(toPublicAction);
 

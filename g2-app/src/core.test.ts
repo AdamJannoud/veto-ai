@@ -172,10 +172,11 @@ describe('view() display invariants', () => {
     expect(pairingText).toContain('in Telegram');
   });
   it('renders [RULE-MODE] and [DEMO] tags in the QUEUE header', () => {
-    const demo = view(paired(), NOW);
-    expect(demo.textObject[0].content).toContain('[DEMO]');
+    const afterBanner = Math.max(Date.now(), NOW) + 60_000;
+    const demoState = step(paired(), { kind: 'MODE_SET', mode: 'DEMO' }, NOW).nextState;
+    expect(view(demoState, afterBanner).textObject[0].content).toContain('[DEMO]');
     const rule = step(paired(), { kind: 'MODE_SET', mode: 'RULE-MODE' }, NOW).nextState;
-    expect(view(rule, NOW).textObject[0].content).toContain('[RULE-MODE]');
+    expect(view(rule, afterBanner).textObject[0].content).toContain('[RULE-MODE]');
   });
 });
 

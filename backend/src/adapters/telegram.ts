@@ -215,17 +215,21 @@ export class TelegramAdapter {
     chatId: number | string,
     text: string,
     options: {
-      parse_mode?: 'MarkdownV2' | 'HTML' | 'Markdown';
+      parse_mode?: 'MarkdownV2' | 'HTML' | 'Markdown' | '';
       reply_markup?: Record<string, unknown>;
       message_thread_id?: number;
     } = {}
   ): Promise<{ message_id: number }> {
-    return this.telegramRequest<{ message_id: number }>('sendMessage', {
+    const payload: Record<string, unknown> = {
       chat_id: chatId,
       text,
       parse_mode: 'Markdown',
       ...options,
-    });
+    };
+    if (!payload.parse_mode) {
+      delete payload.parse_mode;
+    }
+    return this.telegramRequest<{ message_id: number }>('sendMessage', payload);
   }
 
   /**
@@ -260,21 +264,22 @@ export class TelegramAdapter {
   ): Promise<void> {
     const emoji = decision === 'APPROVED' ? '✅' : decision === 'VETOED' ? '❌' : decision === 'UNDONE' ? '↩️' : '🔒';
     const formattedDecision = decision === 'BLOCKED' ? 'BLOCKED · LOCKDOWN' : decision;
-    const sourceBadge = source === 'G2' ? '[G2]' : '[WEB]';
+    const esc = (s: string) => s.replace(/([_*`\[])/g, '\\$1');
+    const sourceBadge = source === 'G2' ? '[G2]' : source === 'SYSTEM' ? '[SYSTEM]' : '[WEB]';
     
     const message = [
       `${emoji} *${formattedDecision}* ${sourceBadge}`,
-      `*Action:* ${action.title}`,
-      `*Agent:* ${action.agentName}`,
-      `*Risk:* ${action.risk}`,
+      `*Action:* ${esc(action.title)}`,
+      `*Agent:* ${esc(action.agentName)}`,
+      `*Risk:* ${esc(action.risk)}`,
     ];
 
     if (action.tags.length > 0) {
-      message.push(`*Tags:* ${action.tags.join(', ')}`);
+      message.push(`*Tags:* ${esc(action.tags.join(', '))}`);
     }
 
     if (action.recipientEmail) {
-      message.push(`*Recipient:* ${action.recipientEmail}`);
+      message.push(`*Recipient:* ${esc(action.recipientEmail)}`);
     }
 
     try {
@@ -283,9 +288,11 @@ export class TelegramAdapter {
         reply_markup: this.getReceiptKeyboard(),
       });
     } catch (error) {
-      // Fallback to plain text if Markdown parsing fails
+      // Fallback to plain text (strip Markdown parse_mode) if Markdown parsing fails
       if (error instanceof TelegramError && error.code === 'TELEGRAM_API_ERROR') {
-        await this.sendMessage(chatId, message.join('\n'), {
+        const plain = message.join('\n').replace(/\*/g, '').replace(/\\([_*`\[])/g, '$1');
+        await this.sendMessage(chatId, plain, {
+          parse_mode: '',
           reply_markup: this.getReceiptKeyboard(),
         });
       } else {
@@ -346,20 +353,28 @@ export class TelegramAdapter {
     const parts = text.split(' ');
     const pairingCode = parts[1]?.trim();
 
-    if (!pairingCode || !/^\d{6}$/.test(pairingCode)) {
+    if (!pairingCode) {
       await this.sendMessage(chatId, 
         '🤖 *Welcome to Veto AI*\n\n' +
         'I\'m your AI Firewall assistant for Even Realities G2 glasses.\n\n' +
         '*To get started:*\n' +
         '1. Open Veto AI on your G2 glasses\n' +
         '2. Get your 6-digit pairing code\n' +
-        '极. Use `/start 123456` with your code\n\n' +
+        '3. Use `/start 123456` with your code\n\n' +
         'Once paired, you\'ll receive real-time notifications for action approvals and vetoes.\n\n' +
         'Use the buttons below to explore:',
         { 
           parse_mode: 'Markdown',
           reply_markup: this.getMainMenuKeyboard() 
         }
+      );
+      return;
+    }
+
+    if (!/^\d{6}$/.test(pairingCode)) {
+      await this.sendMessage(
+        chatId,
+        '❌ *Invalid pairing code*\n\nPlease use `/start 123456` with the 6-digit code shown on your G2 glasses.'
       );
       return;
     }

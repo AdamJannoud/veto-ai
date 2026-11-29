@@ -256,10 +256,18 @@ export async function boot(bridge: AppBridge): Promise<void> {
     }
   };
 
-  await renderCurrent(Date.now());
   await bridge.start((input) => {
     void apply(input);
   });
+  await renderCurrent(Date.now());
+
+  // Resume live queue polling immediately when booted into a persisted paired session.
+  if (state.screen === 'QUEUE' && state.sessionToken && queuePollTimer === null) {
+    void pollQueue();
+    queuePollTimer = setInterval(() => {
+      void pollQueue();
+    }, 2000);
+  }
 
   // Fetch a backend-issued pairing code when starting unpaired (offline => keep the client code).
   if (state.screen === 'PAIRING' && !state.sessionToken) {

@@ -69,7 +69,7 @@ describe('TelegramAdapter', () => {
         expect.objectContaining({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: 456, text: 'Test message' }),
+          body: JSON.stringify({ chat_id: 456, text: 'Test message', parse_mode: 'Markdown' }),
         })
       );
     });
@@ -109,7 +109,7 @@ describe('TelegramAdapter', () => {
         expect.objectContaining({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: 456, message_id: 123, text: 'Updated message' }),
+          body: JSON.stringify({ chat_id: 456, message_id: 123, text: 'Updated message', parse_mode: 'Markdown' }),
         })
       );
     });
@@ -240,7 +240,8 @@ describe('TelegramAdapter', () => {
 
       expect(sendSpy).toHaveBeenCalledWith(
         456,
-        expect.stringContaining('✅ *Pairing successful!*')
+        expect.stringContaining('✅ *Pairing successful!*'),
+        expect.objectContaining({ reply_markup: expect.any(Object) })
       );
       
       // Verify the POST request was made
